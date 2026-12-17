@@ -1,0 +1,14 @@
+{
+  "name": "discord-quest-automation",
+  "version": "1.0.0",
+  "description": "Dependency-free Discord quest automation with env-based or auto-discovered user token",
+  "main": "index.js",
+  "private": false,
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node index.js"
+  }
+}
