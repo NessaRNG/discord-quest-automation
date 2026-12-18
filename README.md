@@ -1,32 +1,86 @@
+<div align="center">
+
 # Discord Quest Automation
 
-A dependency-free script that enrolls in and completes Discord quests on your own account.
-It progresses video quests, keeps a heartbeat on game quests, and completes activity
-achievement quests through the activity's own Discord Says backend.
+**Clone it. Run it. Let the quests finish themselves.**
 
-**Using a user token is against the Discord Terms of Service and may get your account
-restricted. Use it only on your own account, and only if you accept that risk.**
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![Node.js ≥ 18](https://img.shields.io/badge/Node.js-%E2%89%A518-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![bun compatible](https://img.shields.io/badge/bun-compatible-f472b6)](https://bun.sh)
+[![Dependencies: none](https://img.shields.io/badge/dependencies-none-2ea44f)](package.json)
+
+</div>
+
+---
+
+> [!WARNING]
+> **Using a user token is against the Discord Terms of Service and may get your account restricted.**
+> Use this only on **your own account**, and only if you accept that risk.
+
+A tiny, dependency-free script that enrolls in and completes Discord quests while you do
+nothing else. Video quests get progress updates, game quests keep a heartbeat, and activity
+achievement quests are completed through the activity's own Discord Says backend.
+
+---
+
+## ✨ Highlights
+
+| | |
+|---|---|
+| 🪶 **Zero dependencies** | One `index.js`, Node 18+ or bun, nothing to install |
+| 🔑 **No token pasting needed** | Auto-discovers your token from local Discord/browser storage |
+| ⚡ **Parallel quests** | All active quests run at the same time, not one by one |
+| 🛡️ **Isolated failures** | One broken quest never stops the rest |
+| 🧹 **No log clutter** | Leftover logs are removed at the start and end of every run |
+| 🧾 **English output** | Clear, timestamped console messages |
+
+---
+
+## ⚡ Quick start
+
+```bash
+git clone https://github.com/NessaRNG/discord-quest-automation.git
+cd discord-quest-automation
+node index.js
+```
+
+Make sure you are logged into Discord on this machine — the script will find the token by
+itself and print which account it picked.
 
 ---
 
 ## How To Use
 
+<details>
+<summary><b>📑 Step index</b> — click to expand</summary>
+
+1. [Check what you need](#step-1--check-what-you-need)
+2. [Get the code](#step-2--get-the-code)
+3. [Set up the token](#step-3--set-up-the-token)
+4. [Do a dry run](#step-4--do-a-dry-run-first)
+5. [Run it for real](#step-5--run-it-for-real)
+6. [Claim your rewards](#step-6--claim-your-rewards)
+7. [Configure it](#step-7--optional-configuration)
+8. [Schedule it](#step-8--run-it-on-a-schedule-optional)
+9. [Update it](#step-9--update-later)
+
+</details>
+
 ### Step 1 — Check what you need
 
-You need one of these runtimes:
+You need **one** of these runtimes:
 
-- **Node.js 18 or newer** (uses the built-in `fetch`), or
-- **bun**.
-
-Check what is installed:
+- **Node.js 18 or newer** (uses the built-in `fetch`)
+- **[bun](https://bun.sh)**
 
 ```bash
-node --version
-# or
-bun --version
+node --version      # or: bun --version
 ```
 
 If neither is installed:
+
+<details>
+<summary>Install commands by OS</summary>
 
 ```bash
 # macOS (Homebrew)
@@ -38,11 +92,15 @@ sudo apt update && sudo apt install nodejs npm
 # Arch Linux
 sudo pacman -S nodejs npm
 
-# bun (any Linux/macOS shell)
+# bun (Linux / macOS)
 curl -fsSL https://bun.sh/install | bash
 ```
 
-There are **no npm packages to install**. Do not run `npm install` for this project.
+</details>
+
+> **Note:** there are **no npm packages to install**. Do not run `npm install` here.
+
+---
 
 ### Step 2 — Get the code
 
@@ -51,97 +109,104 @@ git clone https://github.com/NessaRNG/discord-quest-automation.git
 cd discord-quest-automation
 ```
 
-You should now see `index.js`, `README.md`, `package.json`, `.env.example`,
-`.gitignore`, and `LICENSE` in the folder.
+You should see:
+
+```
+index.js   README.md   package.json   .env.example   .gitignore   LICENSE
+```
+
+---
 
 ### Step 3 — Set up the token
 
-The script needs your **own Discord user token** (not a bot token). It resolves it in
-this order:
+The script needs your **own Discord user token** — not a bot token. Resolution order:
 
-1. `TOKEN` in the environment.
-2. `TOKEN` in a `.env` file.
-3. Automatic discovery from local storage on this machine.
+```mermaid
+flowchart LR
+    A[Start] --> B{TOKEN in env / .env?}
+    B -- valid --> Z[Use it]
+    B -- missing or invalid --> C[Scan local storage]
+    C --> D{Valid candidate?}
+    D -- yes --> Z
+    D -- no --> E[Error: no token found]
+```
 
-#### Option A — Let it discover the token (recommended, no setup)
+#### 🟢 Option A — Auto-discovery (recommended)
 
-Just make sure you are logged into Discord in the desktop app or a browser on this
-machine. The script scans these locations, without modifying them:
+Just stay logged into Discord in the desktop app or a browser. The script reads, without
+modifying:
 
-- Discord desktop (stable, PTB, Canary) on Windows, macOS, and Linux
-- Chrome, Chromium, Edge, and Brave profiles
+- Discord desktop — stable, PTB, Canary on Windows, macOS, Linux
+- Chrome, Chromium, Edge, Brave profiles
 - Firefox profiles
 
-Every candidate is checked against `GET /users/@me`; the first valid one is used.
-The token value is never printed. If several accounts are signed in, discovery may
-pick the wrong one — the startup line tells you which account was chosen:
+Every candidate is checked against `GET /users/@me`. The token value is **never printed**.
+If multiple accounts are signed in, the startup line tells you which one was chosen:
 
-```
+```text
 Token source: local storage discovery
 Logged in as watsson69 (id ending ...2272)
 ```
 
 If that is the wrong account, use Option B or C.
 
-#### Option B — Paste your token into a `.env` file
+#### 🟡 Option B — Put it in `.env`
 
-1. Open Discord in your browser and log in.
-2. Open DevTools with `F12` or `Ctrl+Shift+I` (`Cmd+Option+I` on macOS).
-3. Open the **Console** tab and run:
+1. Open Discord in a browser and log in.
+2. Press `F12` / `Ctrl+Shift+I` (`Cmd+Option+I` on macOS) → **Console**.
+3. Run:
 
    ```js
    localStorage.getItem('token')
    ```
 
-4. Copy the returned string **without the surrounding quotes**. Accounts with 2FA
-   have an `mfa.` prefix; keep it.
-5. Back in the project folder:
+4. Copy the value **without the quotes**. Keep the `mfa.` prefix if you have 2FA.
+5. In the project folder:
 
    ```bash
    cp .env.example .env
    ```
 
-   Then open `.env` and fill in the value:
+   Then edit `.env`:
 
-   ```
+   ```dotenv
    TOKEN=your_token_here
    ```
 
-`.env` is gitignored, so it will never be committed or pushed.
+`.env` is gitignored — it will never be committed or pushed.
 
-#### Option C — Pass it as an environment variable
+#### 🔵 Option C — Environment variable
 
 ```bash
 TOKEN="your_token_here" node index.js
 ```
 
-On Windows PowerShell:
+Windows PowerShell:
 
 ```powershell
 $env:TOKEN="your_token_here"
 node index.js
 ```
 
+---
+
 ### Step 4 — Do a dry run first
 
-Before letting the script act, confirm it can see your quests. Open `index.js` and change
-the config at the top:
+Open `index.js` and flip the config at the top:
 
 ```js
 const DRY_RUN = true;
 ```
 
-Then run it:
+Then run:
 
 ```bash
-node index.js
-# or: bun index.js
-# or: npm start
+node index.js        # or: bun index.js, or: npm start
 ```
 
-Expected output (English, timestamped):
+Expected output:
 
-```
+```text
 Token source: local storage discovery
 Logged in as watsson69 (id ending ...2272)
 Discord build: 697750
@@ -153,24 +218,21 @@ Run finished.
 
 Nothing was enrolled or completed in this mode.
 
-### Step 5 — Run it for real
+---
 
-Set it back:
+### Step 5 — Run it for real
 
 ```js
 const DRY_RUN = false;
 ```
 
-Then:
-
 ```bash
 node index.js
 ```
 
-The script now enrolls in each active quest and works through all of them in parallel.
-Typical output:
+All active quests are enrolled and processed **in parallel**:
 
-```
+```text
 Starting Marvel Rivals New Vanguard Dracula [WATCH_VIDEO]
 Starting ARK: Survival Ascended [PLAY_ON_DESKTOP]
 Starting Audible's Exoplanet [ACHIEVEMENT_IN_ACTIVITY]
@@ -181,55 +243,62 @@ Completed: ARK: Survival Ascended
 Run finished.
 ```
 
-Video and game quests take real time (often 5–15 minutes each), but they run at the
-same time rather than one after another. Each quest is isolated: if one fails, the
-others keep going and the error includes the HTTP status and response body.
+Video and game quests take real time (usually 5–15 minutes each), but they run at the same
+time instead of sequentially. Each quest is isolated: a failure is logged with its HTTP
+status and response body while the others keep going.
+
+---
 
 ### Step 6 — Claim your rewards
 
-Reward claiming is deliberately **off**. Discord requires an hCaptcha when a reward is
-claimed, so open the Discord client, go to **Quests**, and claim each completed reward
-yourself. A captcha-solver service is not included and not recommended.
+Reward claiming is deliberately **off** — Discord requires an hCaptcha at claim time.
+Open the Discord client → **Quests** → claim each completed reward manually. No captcha
+solver is included, and using one is not recommended.
+
+---
 
 ### Step 7 — Optional configuration
 
-All options are constants at the top of `index.js`:
+All options live at the top of `index.js`:
 
-| Constant | Default | Meaning |
+| Constant | Default | What it does |
 | --- | --- | --- |
-| `DRY_RUN` | `false` | `true` lists quests without sending any action |
-| `CLAIM_REWARDS` | `false` | Keep false; enabling it will fail on hCaptcha |
-| `LOOP_MINUTES` | `0` | `0` = run once and exit. A positive number repeats every N minutes |
-| `MAX_QUEST_MS` | `3600000` | Maximum time spent on a single quest (one hour) |
+| `DRY_RUN` | `false` | `true` = list quests without sending any action |
+| `CLAIM_REWARDS` | `false` | Keep false; enabling it still fails on hCaptcha |
+| `LOOP_MINUTES` | `0` | `0` = run once and exit; N = repeat every N minutes |
+| `MAX_QUEST_MS` | `3600000` | Hard cap of one hour per quest |
 
-If you want it to keep checking for new quests, set for example:
+To keep checking for new quests:
 
 ```js
 const LOOP_MINUTES = 60;
 ```
 
-Run it inside a terminal you leave open, or with `tmux`/`screen`. Avoid values shorter
-than a typical quest run, otherwise runs can overlap.
+Leave it running in a terminal, `tmux`, or `screen`. Avoid values shorter than a normal
+quest run — otherwise runs can overlap.
+
+---
 
 ### Step 8 — Run it on a schedule (optional)
 
-There is deliberately **no GitHub Actions workflow**: running user-token automation in
-Actions violates the GitHub Acceptable Use Policy. Use your own machine instead.
+> [!IMPORTANT]
+> There is deliberately **no GitHub Actions workflow**. Running user-token automation in
+> Actions violates the GitHub Acceptable Use Policy. Use your own machine instead.
 
-Linux cron example, every 6 hours:
+Linux cron, every 6 hours:
 
 ```bash
 crontab -e
 ```
 
-Add:
-
-```
+```cron
 0 */6 * * * cd /full/path/to/discord-quest-automation && /usr/bin/node index.js
 ```
 
-On Windows, use Task Scheduler with the action `node.exe` and the argument `index.js`,
-starting in the project folder.
+Windows: use **Task Scheduler** with `node.exe` as the action, `index.js` as the argument,
+and the project folder as the starting directory.
+
+---
 
 ### Step 9 — Update later
 
@@ -237,41 +306,52 @@ starting in the project folder.
 git pull
 ```
 
-Then re-run. If Discord changed an internal API, the script prints the failed request,
-HTTP status, and response body so the cause is visible.
+Then run it again. If Discord changes an internal API, the failed request, HTTP status, and
+response body are printed so the cause is visible.
 
 ---
 
-## Supported quest types
+## 🧭 Supported quest types
 
-| Quest task type | How it is handled |
+| Task type | Status | How it is handled |
+| --- | --- | --- |
+| `WATCH_VIDEO` | ✅ | Gradual `video-progress` inside Discord's time window |
+| `WATCH_VIDEO_ON_MOBILE` | ✅ | Same, with mobile enrollment location |
+| `PLAY_ON_DESKTOP` / `XBOX` / `PLAYSTATION` | ✅ | Periodic `heartbeat` until target is reached |
+| `ACHIEVEMENT_IN_ACTIVITY` | ✅ | OAuth + activity proxy `authorize` / `progress` |
+| `PLAY_ACTIVITY` | ⚠️ | Heartbeat with `stream_key` — untested, no live sample |
+| `STREAM_ON_DESKTOP` | ❌ | Not supported; needs a real stream in the desktop app |
+
+---
+
+## 🧹 Logs
+
+Everything goes to the console. Any leftover `run.log` is removed at startup and at the end
+of a run, so repeated runs never accumulate logs. Both `.env` and `*.log` are gitignored.
+
+---
+
+## 🛠 Troubleshooting
+
+| Symptom | Fix |
 | --- | --- |
-| `WATCH_VIDEO` | Sends gradual `video-progress` updates within Discord's time window |
-| `WATCH_VIDEO_ON_MOBILE` | Same, using the mobile enrollment location |
-| `PLAY_ON_DESKTOP` / `PLAY_ON_XBOX` / `PLAY_ON_PLAYSTATION` | Periodic `heartbeat` until the target is reached |
-| `PLAY_ACTIVITY` | Heartbeat with a `stream_key` (untested: no live sample available) |
-| `ACHIEVEMENT_IN_ACTIVITY` | OAuth + activity proxy `authorize` and `progress` calls |
-| `STREAM_ON_DESKTOP` | Not supported: requires a real stream in the desktop app |
-
-## Logs
-
-The script prints everything to the console. It removes any leftover `run.log` at
-startup and at the end of a run, so repeated runs never accumulate log files.
-`.env` and `*.log` are gitignored.
-
-## Troubleshooting
-
-| Symptom | What to do |
-| --- | --- |
-| `No valid Discord token found` | Log in to Discord on this machine, or set `TOKEN` manually as in Step 3B |
-| `HTTP 401` / `Authentication fails` | The token expired; log in again and copy a fresh one |
+| `No valid Discord token found` | Log into Discord on this machine, or set `TOKEN` manually (Step 3B) |
+| `HTTP 401` / `Authentication fails` | Token expired — log in again and copy a fresh one |
 | Wrong account in the startup line | Set `TOKEN` explicitly instead of using discovery |
-| Many `Rate limited ... waiting` lines | Normal under heavy load; the script backs off automatically |
+| Many `Rate limited ... waiting` lines | Normal under load; backoff is automatic |
 | `HTTP 503 Service unavailable` | Discord-side error; rerun later |
-| A quest never finishes | It is capped at `MAX_QUEST_MS` and then logged as failed; check the printed HTTP body |
-| `STREAM_ON_DESKTOP requires a real stream` | Expected: that type is not supported |
+| A quest never finishes | Capped at `MAX_QUEST_MS`, then logged as failed; check the printed body |
+| `STREAM_ON_DESKTOP requires a real stream` | Expected — that type is unsupported |
 
-## Notes
+---
 
-- Discord changes its internal API from time to time; a future change may require a code update.
-- License: MIT. See `LICENSE`.
+## 📝 Notes
+
+- Discord changes its internal API from time to time; a future change may need a code update.
+- License: [MIT](LICENSE).
+
+<div align="center">
+
+**⭐ If this saved you time, star the repo.**
+
+</div>
