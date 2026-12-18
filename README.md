@@ -37,8 +37,8 @@ node index.js
 bun index.js
 ```
 
-The script prints its progress in English and deletes its log file when the run finishes,
-so repeated runs never accumulate logs.
+The script prints its progress in English and removes any leftover `run.log` at startup
+and at the end of a run, so repeated runs never accumulate logs.
 
 ## Token
 
@@ -53,8 +53,12 @@ this order:
    - Firefox profiles
 
 Candidates are deduplicated and checked against `GET /users/@me`; the first valid one wins.
-The token value is never printed. If discovery fails, set `TOKEN` yourself: open Discord in
-your browser, open DevTools, then read `localStorage.getItem('token')` from the Console tab.
+The token value is never printed. If several Discord accounts are signed in on the machine,
+discovery may pick a token for a different account; the startup line reports the username
+and the last four digits of the account id so you can notice that. Tokens for accounts with
+2FA have an `mfa.` prefix and are supported. If discovery fails, set `TOKEN` yourself: open
+Discord in your browser, open DevTools, then read `localStorage.getItem('token')` from the
+Console tab.
 
 ## Configuration
 

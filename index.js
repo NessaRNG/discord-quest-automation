@@ -23,6 +23,7 @@ const { randomUUID } = require('node:crypto');
 const CLAIM_REWARDS = false; // Keep false: Discord requires hCaptcha to claim.
 const LOOP_MINUTES = 0;      // 0 = run once and exit; >0 = repeat every N minutes.
 const DRY_RUN = false;       // true = list quests without sending any action.
+const MAX_QUEST_MS = 60 * 60 * 1000; // Never spend more than one hour on one quest.
 
 const API = 'https://discord.com/api/v9';
 const LOG_FILE = path.join(__dirname, 'run.log');
@@ -87,7 +88,7 @@ function loadEnvFile() {
 
 /* ------------------- cross-platform token discovery ------------------- */
 const TOKEN_PATTERN =
-  /(?:^|[^A-Za-z0-9_-])([A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,})(?:[^A-Za-z0-9_-]|$)/g;
+  /(?:^|[^A-Za-z0-9_-])((?:mfa\.)?[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,})(?:[^A-Za-z0-9_-]|$)/g;
 
 function extractTokensFromBuffer(buffer) {
   const found = new Set();
@@ -217,12 +218,26 @@ async function discoverToken() {
   return null;
 }
 
+async function describeAccount(token) {
+  try {
+    const response = await fetch(`${API}/users/@me`, {
+      headers: { Authorization: token, 'User-Agent': UA },
+    });
+    if (!response.ok) return 'unknown account';
+    const user = await response.json();
+    return `${user.username} (id ending ...${String(user.id).slice(-4)})`;
+  } catch (_) { return 'unknown account'; }
+}
+
 async function resolveToken() {
   if (process.env.TOKEN && await validateToken(process.env.TOKEN)) {
-    return process.env.TOKEN;
+    return { token: process.env.TOKEN, source: 'environment' };
+  }
+  if (process.env.TOKEN) {
+    log('TOKEN from environment failed validation; trying local storage discovery.');
   }
   const discovered = await discoverToken();
-  if (discovered) return discovered;
+  if (discovered) return { token: discovered, source: 'local storage discovery' };
   throw new Error('No valid Discord token found. Set TOKEN or place it in .env.');
 }
 
@@ -328,6 +343,12 @@ const questName = (quest) =>
 const isCompleted = (quest) => Boolean(quest.user_status?.completed_at);
 const isClaimed = (quest) => Boolean(quest.user_status?.claimed_at);
 
+function questDeadline(quest, now = Date.now()) {
+  const expiry = new Date(quest.config?.expires_at).getTime();
+  const cap = now + MAX_QUEST_MS;
+  return Number.isFinite(expiry) ? Math.min(expiry, cap) : cap;
+}
+
 async function enroll(quest, isAndroid) {
   if (quest.user_status?.enrolled_at) return quest;
   const result = await api('POST', `/quests/${quest.id}/enroll`, {
@@ -344,9 +365,16 @@ async function enroll(quest, isAndroid) {
 async function doVideo(quest, needed, progress) {
   let value = progress || 0;
   const enrolledAt = new Date(quest.user_status.enrolled_at).getTime();
+  if (!Number.isFinite(enrolledAt)) {
+    throw new Error('Cannot progress video quest: missing or invalid enrolled_at');
+  }
+  const deadline = questDeadline(quest);
   const speed = 7, interval = 7000, maxFuture = 10;
   let completed = false;
   while (value < needed) {
+    if (Number.isFinite(deadline) && Date.now() > deadline) {
+      throw new Error('Quest expired before video progress finished');
+    }
     const maxAllowed = Math.floor((Date.now() - enrolledAt) / 1000) + maxFuture;
     if (maxAllowed - value >= speed) {
       const timestamp = Math.min(needed, value + speed + Math.random());
@@ -365,10 +393,17 @@ async function doVideo(quest, needed, progress) {
 }
 
 async function doHeartbeat(quest, taskName, needed) {
+  const deadline = questDeadline(quest);
+  if (Date.now() > deadline) {
+    throw new Error('Quest deadline passed before heartbeat started');
+  }
   const isActivity = taskName === 'PLAY_ACTIVITY';
   const key = isActivity ? 'stream_key' : 'application_id';
   const value = isActivity ? 'call:1:1' : quest.config.application.id;
   while (true) {
+    if (Date.now() > deadline) {
+      throw new Error('Quest deadline passed before heartbeat completed');
+    }
     const result = await api('POST', `/quests/${quest.id}/heartbeat`, {
       [key]: value, terminal: false,
     });
@@ -420,7 +455,10 @@ async function doAchievement(quest) {
   );
   const authData = await authorized.json().catch(() => ({}));
   if (!authorized.ok || !authData.token) {
-    throw new Error(`Activity authorization failed: HTTP ${authorized.status}`);
+    throw new Error(
+      `Activity authorization failed: HTTP ${authorized.status} ` +
+      JSON.stringify(authData).slice(0, 300)
+    );
   }
   headers['X-Auth-Token'] = authData.token;
   const progress = await fetch(
@@ -432,7 +470,10 @@ async function doAchievement(quest) {
   );
   const progressData = await progress.json().catch(() => ({}));
   if (!progress.ok || progressData.status !== 'ok') {
-    throw new Error(`Activity progress failed: HTTP ${progress.status}`);
+    throw new Error(
+      `Activity progress failed: HTTP ${progress.status} ` +
+      JSON.stringify(progressData).slice(0, 300)
+    );
   }
 
   const tokens = await api('GET', '/oauth2/tokens');
@@ -519,8 +560,10 @@ if (require.main === module) (async () => {
   process.on('unhandledRejection', (reason) => log('Unhandled rejection:', reason?.message || reason));
   try {
     loadEnvFile();
-    TOKEN = await resolveToken();
-    log('Token resolved from local environment or storage.');
+    const resolved = await resolveToken();
+    TOKEN = resolved.token;
+    log(`Token source: ${resolved.source}`);
+    log(`Logged in as ${await describeAccount(TOKEN)}`);
     await run();
     if (LOOP_MINUTES > 0) {
       log(`Repeating every ${LOOP_MINUTES} minute(s). Press Ctrl+C to stop.`);
@@ -537,5 +580,6 @@ if (require.main === module) (async () => {
 
 module.exports = {
   clearLog, loadEnvFile, extractTokensFromBuffer, collectCandidateTokens,
-  validateToken, discoverToken, resolveToken, taskOf, api, run,
+  validateToken, discoverToken, resolveToken, describeAccount, taskOf, api,
+  questDeadline, doVideo, doHeartbeat, doAchievement, run,
 };
