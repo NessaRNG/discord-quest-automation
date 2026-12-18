@@ -317,7 +317,8 @@ response body are printed so the cause is visible.
 | --- | --- | --- |
 | `WATCH_VIDEO` | ✅ | Gradual `video-progress` inside Discord's time window |
 | `WATCH_VIDEO_ON_MOBILE` | ✅ | Same, with mobile enrollment location |
-| `PLAY_ON_DESKTOP` / `XBOX` / `PLAYSTATION` | ✅ | Periodic `heartbeat` until target is reached |
+| `PLAY_ON_DESKTOP` | ✅ | Periodic `heartbeat` until target is reached |
+| `PLAY_ON_XBOX` / `PLAY_ON_PLAYSTATION` | ⚠️ | Requires a linked console account; Discord calls `/console/start` and rejects unlinked accounts |
 | `ACHIEVEMENT_IN_ACTIVITY` | ✅ | OAuth + activity proxy `authorize` / `progress` |
 | `PLAY_ACTIVITY` | ⚠️ | Heartbeat with `stream_key` — untested, no live sample |
 | `STREAM_ON_DESKTOP` | ❌ | Not supported; needs a real stream in the desktop app |
@@ -342,6 +343,7 @@ of a run, so repeated runs never accumulate logs. Both `.env` and `*.log` are gi
 | `HTTP 503 Service unavailable` | Discord-side error; rerun later |
 | A quest never finishes | Capped at `MAX_QUEST_MS`, then logged as failed; check the printed body |
 | `STREAM_ON_DESKTOP requires a real stream` | Expected — that type is unsupported |
+| `HTTP 403 Missing Permissions` on a console quest | Link your Xbox/PlayStation account in Discord → User Settings → Connections; progress must come from the real console |
 
 ---
 
