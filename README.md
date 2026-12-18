@@ -9,7 +9,7 @@ restricted. Use it only on your own account, and only if you accept that risk.**
 
 ---
 
-## Full tutorial, from zero to running
+## How To Use
 
 ### Step 1 — Check what you need
 
