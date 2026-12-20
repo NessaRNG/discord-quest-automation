@@ -310,3 +310,107 @@ test('legacy wrappers delegate with current runtime', async () => {
     call.pathname === `/api/v9/quests/${watch.id}/video-progress`);
   assert.equal(progressCalls.length, 1);
 });
+
+function capturedSession(overrides = {}) {
+  const identity = {
+    kind: 'desktop',
+    label: 'Discord Desktop (live)',
+    userAgent: 'discord/1.0.9275 Electron/39.0.0',
+    properties: { browser: 'Discord Client', client_build_number: 698700 },
+    buildNumber: 698700,
+    replayHeaders: {},
+  };
+  return {
+    token: 'live-token',
+    identity,
+    headers: {},
+    source: 'live client capture',
+    origin: { kind: 'desktop', label: 'Discord Desktop (live)' },
+    ...overrides,
+  };
+}
+
+test('initRuntime prefers live capture when TOKEN is unset', async () => {
+  const { fetchImpl } = createFakeFetch(({ pathname }) => {
+    if (pathname === '/api/v9/quests/@me') {
+      return jsonResponse({ quests: [], quest_enrollment_blocked_until: null });
+    }
+    throw new Error(`unexpected request ${pathname}`);
+  });
+  let captureCalls = 0;
+  const rt = await index.initRuntime({
+    env: {},
+    fetchImpl,
+    log: () => {},
+    captureSession: async () => {
+      captureCalls += 1;
+      return capturedSession();
+    },
+  });
+  assert.equal(captureCalls, 1);
+  assert.equal(rt.session.source, 'live client capture');
+  assert.equal(rt.session.token, 'live-token');
+});
+
+test('TOKEN overrides live capture and DISABLE_LIVE_CAPTURE skips it', async () => {
+  const { fetchImpl } = createFakeFetch(() => jsonResponse({}));
+  let captureCalls = 0;
+  const captureSession = async () => { captureCalls += 1; return capturedSession(); };
+
+  const rt = await index.initRuntime({
+    env: { TOKEN: 'env-token' }, fetchImpl, log: () => {}, captureSession,
+  });
+  assert.equal(captureCalls, 0);
+  assert.equal(rt.session.token, 'env-token');
+
+  await assert.rejects(
+    index.initRuntime({
+      env: { DISABLE_LIVE_CAPTURE: '1' }, fetchImpl, log: () => {}, captureSession,
+      directories: [],
+    }),
+    /No valid Discord token found/
+  );
+  assert.equal(captureCalls, 0);
+});
+
+test('initRuntime falls back to discovery when live capture fails, logging no token', async () => {
+  const { fetchImpl } = createFakeFetch(() => jsonResponse({}));
+  const logs = [];
+  await assert.rejects(
+    index.initRuntime({
+      env: {},
+      fetchImpl,
+      log: (line) => logs.push(String(line)),
+      captureSession: async () => { throw new Error('No debuggable Discord client found'); },
+      directories: [],
+    }),
+    /No valid Discord token found/
+  );
+  assert.ok(logs.some((line) => line.includes('Live capture unavailable')));
+  assert.ok(!logs.join('\n').includes('live-token'));
+});
+
+test('initRuntime falls back when the captured token fails validation', async () => {
+  const fetchImpl = async (url) => {
+    const { pathname } = new URL(String(url));
+    if (pathname === '/api/v9/users/@me') {
+      return jsonResponse({ message: '401: Unauthorized', code: 0 }, 401);
+    }
+    if (String(url) === 'https://discord.com/app') return new Response(APP_HTML, { status: 200 });
+    if (String(url) === 'https://discord.com/assets/web.abcdef12.js') {
+      return new Response(APP_JS, { status: 200 });
+    }
+    throw new Error(`unexpected request ${url}`);
+  };
+  const logs = [];
+  await assert.rejects(
+    index.initRuntime({
+      env: {}, fetchImpl, log: (line) => logs.push(String(line)),
+      captureSession: async () => capturedSession(),
+      directories: [],
+    }),
+    /No valid Discord token found/
+  );
+  assert.ok(logs.some((line) => line.includes('Live capture')));
+  assert.ok(!logs.join('\n').includes('live-token'));
+});

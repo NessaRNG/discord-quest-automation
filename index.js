@@ -29,6 +29,7 @@ const {
   findStoredSession,
   refreshBuildNumber,
   createIdentity,
+  captureLiveSession,
 } = require('./lib/session');
 const {
   createScheduler,
@@ -56,6 +57,14 @@ const DRY_RUN = false;       // true = list quests without sending any action.
 const MAX_QUEST_MS = 60 * 60 * 1000; // Never spend more than one hour on one quest.
 const MAX_CONCURRENT_QUESTS = 2;
 const ENROLL_SPACING_MS = 1000;
+const DEFAULT_CDP_HOSTS = '127.0.0.1:9222,127.0.0.1:9223';
+
+function parseHosts(value) {
+  return String(value || DEFAULT_CDP_HOSTS)
+    .split(',')
+    .map((host) => host.trim())
+    .filter(Boolean);
+}
 
 const LOG_FILE = path.join(__dirname, 'run.log');
 
@@ -99,15 +108,46 @@ async function initRuntime({
   log: logFn = log,
   clientIdentity = env.TOKEN_CLIENT || 'auto',
   rediscoverSession,
+  captureSession = captureLiveSession,
+  webSocketImpl,
+  directories,
 } = {}) {
   buildNumber = await refreshBuildNumber({ current: buildNumber, fetchImpl, log: logFn });
-  const resolved = await resolveToken({
-    env,
-    clientIdentity,
-    buildNumber,
-    fetchImpl,
-    log: logFn,
-  });
+
+  const envToken = typeof env.TOKEN === 'string' ? env.TOKEN.trim() : '';
+  const liveDisabled = /^(1|true)$/i.test(String(env.DISABLE_LIVE_CAPTURE || ''));
+  let resolved = null;
+
+  if (!envToken && !liveDisabled) {
+    try {
+      const captured = await captureSession({
+        cdpUrl: env.CDP_URL,
+        hosts: parseHosts(env.CDP_HOSTS),
+        fetchImpl,
+        webSocketImpl,
+        log: logFn,
+      });
+      if (await validateToken(captured.token, { identity: captured.identity, fetchImpl })) {
+        resolved = captured;
+      } else {
+        logFn('Live capture token failed validation; falling back to token discovery.');
+      }
+    } catch (error) {
+      logFn(`Live capture unavailable (${error.message}); falling back to token discovery.`);
+    }
+  }
+
+  if (!resolved) {
+    resolved = await resolveToken({
+      env,
+      clientIdentity,
+      buildNumber,
+      fetchImpl,
+      log: logFn,
+      directories,
+    });
+  }
+
   session = resolved;
   TOKEN = session.token;
 
