@@ -350,3 +350,100 @@ test('headersFor replays captured headers but keeps auth and strips origin when 
   assert.equal(androidHeaders['User-Agent'], 'Discord-Android/316011;RNA');
   assert.equal(androidHeaders.origin, undefined);
 });
+
+function fakeCdp({ requests, extraInfo = [] }) {
+  const handlers = new Map();
+  const connection = {
+    sent: [],
+    closed: false,
+    async send(method, params) {
+      this.sent.push({ method, params });
+      if (method === 'Page.reload') {
+        setImmediate(() => {
+          for (const info of extraInfo) {
+            handlers.get('Network.requestWillBeSentExtraInfo')?.(info);
+          }
+          for (const request of requests) {
+            handlers.get('Network.requestWillBeSent')?.({ requestId: request.requestId, request });
+          }
+        });
+      }
+      return {};
+    },
+    on(event, handler) { handlers.set(event, handler); },
+    off(event) { handlers.delete(event); },
+    close() { this.closed = true; },
+  };
+  return connection;
+}
+
+test('captureLiveSession captures the first authenticated Discord API request', async () => {
+  const properties = { browser: 'Discord Client', client_build_number: 698700 };
+  const connection = fakeCdp({
+    requests: [
+      {
+        requestId: '1', method: 'GET', url: 'https://discord.com/assets/app.js',
+        headers: { 'User-Agent': 'discord/1.0.9275 Electron/39.0.0' },
+      },
+      {
+        requestId: '2', method: 'GET', url: 'https://discord.com/api/v9/science',
+        headers: {
+          'User-Agent': 'discord/1.0.9275 Electron/39.0.0',
+          authorization: 'live-token',
+          'x-super-properties': Buffer.from(JSON.stringify(properties)).toString('base64'),
+        },
+      },
+    ],
+    extraInfo: [
+      { requestId: '2', headers: { Cookie: '__dcfduid=1', 'X-Discord-Locale': 'id-ID' } },
+    ],
+  });
+
+  const captured = await session.captureLiveSession({
+    discover: async () => [{ id: 'p', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/p' }],
+    connect: async () => connection,
+    timeoutMs: 1000,
+  });
+
+  assert.equal(captured.token, 'live-token');
+  assert.equal(captured.source, 'live client capture');
+  assert.equal(captured.origin.kind, 'desktop');
+  assert.equal(captured.identity.properties.client_build_number, 698700);
+  assert.equal(captured.identity.replayHeaders['x-discord-locale'], 'id-ID');
+  assert.equal(captured.identity.replayHeaders.cookie, undefined);
+  assert.equal(connection.closed, true);
+  assert.deepEqual(connection.sent.map((m) => m.method).slice(0, 2), ['Page.enable', 'Network.enable']);
+});
+
+test('captureLiveSession fails clearly when no Discord target is debuggable', async () => {
+  await assert.rejects(
+    session.captureLiveSession({ discover: async () => [], connect: async () => { throw new Error('unused'); } }),
+    (error) => error instanceof session.LiveCaptureError && /No debuggable Discord client/.test(error.message)
+  );
+});
+
+test('captureLiveSession times out, closes the connection, and never leaks the target URL token', async () => {
+  const connection = fakeCdp({ requests: [] });
+  const started = Date.now();
+  await assert.rejects(
+    session.captureLiveSession({
+      discover: async () => [{ id: 'p', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/p' }],
+      connect: async () => connection,
+      timeoutMs: 30,
+    }),
+    (error) => error instanceof session.LiveCaptureError && /Timed out/.test(error.message)
+  );
+  assert.equal(connection.closed, true);
+  assert.ok(Date.now() - started < 2000);
+});
+
+test('captureLiveSession reports a missing WebSocket implementation as a clear error', async () => {
+  await assert.rejects(
+    session.captureLiveSession({
+      discover: async () => [{ id: 'p', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/p' }],
+      connect: (...args) => require('../lib/cdp').connectCdp(...args),
+      webSocketImpl: null,
+    }),
+    (error) => error.name === 'CdpUnsupportedError'
+  );
+});
