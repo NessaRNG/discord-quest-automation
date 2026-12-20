@@ -68,3 +68,102 @@ test('discoverTargets times out a hanging host instead of hanging', async () => 
   assert.deepEqual(targets, []);
   assert.ok(Date.now() - started < 2000);
 });
+
+class FakeWebSocket {
+  static instances = [];
+
+  constructor(url) {
+    this.url = url;
+    this.sent = [];
+    this.listeners = new Map();
+    this.closed = false;
+    FakeWebSocket.instances.push(this);
+    queueMicrotask(() => this.emit('open', {}));
+  }
+
+  addEventListener(type, handler) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type).add(handler);
+  }
+
+  emit(type, event) {
+    for (const handler of this.listeners.get(type) || []) handler(event);
+  }
+
+  send(data) {
+    this.sent.push(JSON.parse(data));
+  }
+
+  close() {
+    this.closed = true;
+    this.emit('close', {});
+  }
+
+  respond(id, result) {
+    this.emit('message', { data: JSON.stringify({ id, result }) });
+  }
+
+  respondError(id, message, code) {
+    this.emit('message', { data: JSON.stringify({ id, error: { message, code } }) });
+  }
+
+  pushEvent(method, params) {
+    this.emit('message', { data: JSON.stringify({ method, params }) });
+  }
+}
+
+const lastSocket = () => FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+
+test('connectCdp rejects with CdpUnsupportedError when no WebSocket exists', async () => {
+  await assert.rejects(
+    cdp.connectCdp('ws://127.0.0.1:1/x', { webSocketImpl: null }),
+    (error) => error instanceof cdp.CdpUnsupportedError
+  );
+});
+
+test('connectCdp correlates out-of-order responses and dispatches events', async () => {
+  const connection = await cdp.connectCdp('ws://127.0.0.1:1/x', { webSocketImpl: FakeWebSocket });
+  const socket = lastSocket();
+  const events = [];
+  const handler = (params) => events.push(params);
+  connection.on('Network.requestWillBeSent', handler);
+
+  const first = connection.send('Page.enable');
+  const second = connection.send('Network.enable');
+  assert.deepEqual(socket.sent.map((m) => m.method), ['Page.enable', 'Network.enable']);
+
+  socket.respond(socket.sent[1].id, { ok: 'second' });
+  socket.respond(socket.sent[0].id, { ok: 'first' });
+  assert.deepEqual(await first, { ok: 'first' });
+  assert.deepEqual(await second, { ok: 'second' });
+
+  socket.pushEvent('Network.requestWillBeSent', { requestId: '1' });
+  assert.deepEqual(events, [{ requestId: '1' }]);
+  connection.off('Network.requestWillBeSent', handler);
+  socket.pushEvent('Network.requestWillBeSent', { requestId: '2' });
+  assert.equal(events.length, 1);
+  connection.close();
+});
+
+test('connectCdp rejects CDP error responses with CdpError', async () => {
+  const connection = await cdp.connectCdp('ws://127.0.0.1:1/x', { webSocketImpl: FakeWebSocket });
+  const socket = lastSocket();
+  const pending = connection.send('Page.reload');
+  socket.respondError(socket.sent[0].id, 'Method not found', -32601);
+  await assert.rejects(pending, (error) =>
+    error instanceof cdp.CdpError && error.code === -32601 && /Method not found/.test(error.message));
+  connection.close();
+});
+
+test('connectCdp rejects pending requests on timeout and on close', async () => {
+  const connection = await cdp.connectCdp('ws://127.0.0.1:1/x', { webSocketImpl: FakeWebSocket });
+  const socket = lastSocket();
+  await assert.rejects(
+    connection.send('Page.enable', {}, { timeoutMs: 10 }),
+    (error) => error instanceof cdp.CdpTimeoutError
+  );
+  const pending = connection.send('Page.enable');
+  connection.close();
+  await assert.rejects(pending, (error) => error instanceof cdp.CdpClosedError);
+  assert.equal(socket.closed, true);
+});
