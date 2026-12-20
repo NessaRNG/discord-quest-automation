@@ -166,6 +166,7 @@ async function run({
   now = Date.now,
 } = {}) {
   if (!runtime) throw new Error('Runtime not initialized');
+  runtime.scheduler.resetRunState?.();
 
   const data = await api('GET', '/quests/@me');
   if (data?.quest_enrollment_blocked_until) {

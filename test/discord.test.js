@@ -221,6 +221,115 @@ test('hanging response times out and fails', async () => {
   assert.equal(fetches, 2);
 });
 
+test('hanging response body times out and is retried', async () => {
+  const clock = autoClock();
+  let fetches = 0;
+  const sched = createScheduler({
+    ...sessionFixture('tok'),
+    now: clock.now,
+    sleep: clock.sleep,
+    requestTimeoutMs: 10,
+    maxRetries: 1,
+    baseBackoffMs: 0,
+    fetchImpl: () => {
+      fetches++;
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        text: () => new Promise(() => {}),
+      };
+    },
+  });
+  await assert.rejects(sched.request('GET', '/slow-body'), /Request timed out after 10ms/);
+  assert.equal(fetches, 2);
+});
+
+test('rejecting response body is retried with backoff', async () => {
+  const clock = autoClock();
+  let fetches = 0;
+  const sched = createScheduler({
+    ...sessionFixture('tok'),
+    now: clock.now,
+    sleep: clock.sleep,
+    maxRetries: 1,
+    baseBackoffMs: 100,
+    fetchImpl: async () => {
+      fetches++;
+      if (fetches === 1) {
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          text: () => Promise.reject(new TypeError('terminated')),
+        };
+      }
+      return json({ ok: true });
+    },
+  });
+  const res = await sched.request('GET', '/flaky-body');
+  assert.deepEqual(res, { ok: true });
+  assert.equal(fetches, 2);
+  assert.deepEqual(clock.sleeps, [100]);
+});
+
+test('resetRunState allows rediscovery again on a later run', async () => {
+  const clock = autoClock();
+  const sess = sessionFixture('old');
+  let rediscoverCalls = 0;
+  const tokens = ['new', 'newer'];
+  let rejected = new Set(['old']);
+  const sched = createScheduler({
+    ...sess,
+    now: clock.now,
+    sleep: clock.sleep,
+    rediscoverSession: async () => ({ token: tokens[rediscoverCalls++], identity }),
+    fetchImpl: async (url, init) => {
+      const auth = init.headers.Authorization;
+      if (rejected.has(auth)) return json({ message: '401' }, 401);
+      return json({ ok: auth });
+    },
+  });
+  assert.deepEqual(await sched.request('GET', '/a'), { ok: 'new' });
+  assert.equal(sess.token, 'new');
+  rejected = new Set(['new']);
+  sched.resetRunState();
+  assert.deepEqual(await sched.request('GET', '/b'), { ok: 'newer' });
+  assert.equal(sess.token, 'newer');
+  assert.equal(rediscoverCalls, 2);
+});
+
+test('resetRunState clears a prior invalidation for the next run', async () => {
+  const clock = autoClock();
+  const sess = sessionFixture('old');
+  let recovered = false;
+  let fetches = 0;
+  const sched = createScheduler({
+    ...sess,
+    now: clock.now,
+    sleep: clock.sleep,
+    rediscoverSession: async () => ({ token: recovered ? 'new' : 'old', identity }),
+    fetchImpl: async (url, init) => {
+      fetches++;
+      if (init.headers.Authorization === 'old') return json({ message: '401' }, 401);
+      return json({ ok: true });
+    },
+  });
+  await assert.rejects(
+    sched.request('GET', '/a'),
+    (err) => err instanceof SessionInvalidatedError
+  );
+  await assert.rejects(
+    sched.request('GET', '/b'),
+    (err) => err instanceof SessionInvalidatedError
+  );
+  assert.equal(fetches, 1);
+  recovered = true;
+  sched.resetRunState();
+  assert.deepEqual(await sched.request('GET', '/c'), { ok: true });
+  assert.equal(sess.token, 'new');
+});
+
 test('401 rediscovers once with a new token and retries', async () => {
   const clock = autoClock();
   const sess = sessionFixture('old');

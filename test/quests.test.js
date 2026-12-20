@@ -298,6 +298,13 @@ test('doVideo rejects missing enrolled_at and deadline overrun', async () => {
     /missing or invalid enrolled_at/
   );
 
+  const nullEnrolledCtx = makeCtx({ startTime: START });
+  const nullEnrolled = quest({ user_status: { enrolled_at: null } });
+  await assert.rejects(
+    quests.doVideo(nullEnrolled, 60, 0, nullEnrolledCtx.ctx),
+    /missing or invalid enrolled_at/
+  );
+
   const deadlineCtx = makeCtx({
     startTime: START,
     ctx: { maxQuestMs: 1000 },
@@ -474,6 +481,80 @@ test('doAchievement completes proxy flow and deletes grant', async () => {
     quests.doAchievement(missingQuest, missingCtx.ctx),
     /No OAuth authorization code/
   );
+});
+
+test('doAchievement times out a hanging activity request', async () => {
+  const { ctx } = makeCtx({
+    respond: (method, route) => {
+      if (method === 'POST' && route.startsWith('/oauth2/authorize?')) {
+        return { location: 'https://discord.com/oauth2/authorized?code=CODE123' };
+      }
+      if (method === 'POST' && route === '/applications/app-123/proxy-tickets') {
+        return { ticket: 'TICKET' };
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    },
+    ctx: {
+      activityTimeoutMs: 10,
+      activityFetch: () => new Promise(() => {}),
+    },
+  });
+  const q = quest({
+    config: {
+      task_config_v2: {
+        tasks: {
+          ACHIEVEMENT_IN_ACTIVITY: {
+            type: 'ACHIEVEMENT_IN_ACTIVITY',
+            target: 5,
+            applications: [{ id: 'app-123' }],
+          },
+        },
+      },
+    },
+  });
+  await assert.rejects(
+    quests.doAchievement(q, ctx),
+    /Activity request timed out after 10ms/
+  );
+});
+
+test('doAchievement enforces the quest deadline before activity requests', async () => {
+  let activityCalls = 0;
+  const built = makeCtx({
+    startTime: START,
+    respond: (method, route) => {
+      if (method === 'POST' && route.startsWith('/oauth2/authorize?')) {
+        return { location: 'https://discord.com/oauth2/authorized?code=CODE123' };
+      }
+      if (method === 'POST' && route === '/applications/app-123/proxy-tickets') {
+        built.setNow(START + 2000);
+        return { ticket: 'TICKET' };
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    },
+    ctx: {
+      maxQuestMs: 1000,
+      activityFetch: async () => {
+        activityCalls++;
+        return new Response('{}');
+      },
+    },
+  });
+  const q = quest({
+    config: {
+      task_config_v2: {
+        tasks: {
+          ACHIEVEMENT_IN_ACTIVITY: {
+            type: 'ACHIEVEMENT_IN_ACTIVITY',
+            target: 5,
+            applications: [{ id: 'app-123' }],
+          },
+        },
+      },
+    },
+  });
+  await assert.rejects(quests.doAchievement(q, built.ctx), /deadline/);
+  assert.equal(activityCalls, 0);
 });
 
 test('questDeadline uses expiry cap and fallback; selectActiveQuests filters', () => {

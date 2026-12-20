@@ -242,6 +242,40 @@ test('run aborts with SessionInvalidatedError on 401 and stops further quests', 
   assert.ok(!logs.join('\n').includes('env-token'));
 });
 
+test('each run gets a fresh 401 recovery allowance', async () => {
+  let rediscoverCount = 0;
+  let rejected = new Set(['token-1']);
+  const { fetchImpl, calls } = createFakeFetch(({ pathname, init }) => {
+    if (pathname === '/api/v9/quests/@me') {
+      if (rejected.has(init.headers.Authorization)) {
+        return jsonResponse({ message: '401: Unauthorized', code: 0 }, 401);
+      }
+      return jsonResponse({ quests: [], quest_enrollment_blocked_until: null });
+    }
+    throw new Error(`unexpected request ${pathname}`);
+  });
+  const rt = await index.initRuntime({
+    env: { TOKEN: 'token-1' },
+    fetchImpl,
+    log: () => {},
+    rediscoverSession: async () => {
+      rediscoverCount += 1;
+      return {
+        token: `token-${rediscoverCount + 1}`,
+        identity: rt.session.identity,
+      };
+    },
+  });
+
+  await captureLogs(() => index.run({ dryRun: true }));
+  assert.equal(rt.session.token, 'token-2');
+  rejected = new Set(['token-2']);
+  await captureLogs(() => index.run({ dryRun: true }));
+  assert.equal(rt.session.token, 'token-3');
+  assert.equal(rediscoverCount, 2);
+  assert.ok(calls.every((call) => !call.url.includes('token-')));
+});
+
 test('legacy wrappers delegate with current runtime', async () => {
   const watch = makeQuest('330000000000000001', 'Demo Quest', 'WATCH_VIDEO');
   watch.user_status = { enrolled_at: new Date().toISOString(), progress: {} };
