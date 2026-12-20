@@ -351,6 +351,17 @@ test('headersFor replays captured headers but keeps auth and strips origin when 
   assert.equal(androidHeaders.origin, undefined);
 });
 
+test('headersFor sends a single User-Agent for captured identities', () => {
+  const token = tok();
+  const userAgent = 'discord/1.0.9275 Electron/39.0.0';
+  const identity = session.identityFromCapturedHeaders({
+    'user-agent': userAgent,
+    'x-super-properties': Buffer.from('{}').toString('base64'),
+  });
+  const headers = session.headersFor(identity, token, {});
+  assert.equal(new Headers(headers).get('user-agent'), userAgent);
+});
+
 function fakeCdp({ requests, extraInfo = [] }) {
   const handlers = new Map();
   const connection = {
@@ -435,6 +446,41 @@ test('captureLiveSession times out, closes the connection, and never leaks the t
   );
   assert.equal(connection.closed, true);
   assert.ok(Date.now() - started < 2000);
+});
+
+test('captureLiveSession merges ExtraInfo that arrives after the request', async () => {
+  const handlers = new Map();
+  const connection = {
+    async send(method) {
+      if (method === 'Page.reload') {
+        setImmediate(() => {
+          handlers.get('Network.requestWillBeSent')?.({
+            requestId: '9',
+            request: {
+              method: 'GET', url: 'https://discord.com/api/v9/users/@me',
+              headers: { 'User-Agent': 'discord/1.0.9275 Electron/39.0.0', authorization: 'live-token' },
+            },
+          });
+          setImmediate(() => {
+            handlers.get('Network.requestWillBeSentExtraInfo')?.({
+              requestId: '9', headers: { 'X-Discord-Locale': 'id-ID' },
+            });
+          });
+        });
+      }
+      return {};
+    },
+    on(event, handler) { handlers.set(event, handler); },
+    off(event) { handlers.delete(event); },
+    close() {},
+  };
+  const captured = await session.captureLiveSession({
+    discover: async () => [{ id: 'p', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/p' }],
+    connect: async () => connection,
+    timeoutMs: 1000,
+  });
+  assert.equal(captured.identity.replayHeaders['x-discord-locale'], 'id-ID');
+  assert.equal(captured.token, 'live-token');
 });
 
 test('captureLiveSession reports a missing WebSocket implementation as a clear error', async () => {

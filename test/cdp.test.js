@@ -155,6 +155,28 @@ test('connectCdp rejects CDP error responses with CdpError', async () => {
   connection.close();
 });
 
+test('connectCdp closes the socket when the handshake times out', async () => {
+  class SilentWebSocket {
+    static instances = [];
+    constructor() {
+      this.closed = false;
+      this.listeners = new Map();
+      SilentWebSocket.instances.push(this);
+    }
+    addEventListener(type, handler) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(handler);
+    }
+    send() {}
+    close() { this.closed = true; }
+  }
+  await assert.rejects(
+    cdp.connectCdp('ws://127.0.0.1:1/x', { webSocketImpl: SilentWebSocket, timeoutMs: 10 }),
+    (error) => error instanceof cdp.CdpTimeoutError
+  );
+  assert.equal(SilentWebSocket.instances[0].closed, true);
+});
+
 test('connectCdp rejects pending requests on timeout and on close', async () => {
   const connection = await cdp.connectCdp('ws://127.0.0.1:1/x', { webSocketImpl: FakeWebSocket });
   const socket = lastSocket();
