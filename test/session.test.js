@@ -266,3 +266,87 @@ test('refreshBuildNumber parses build from script asset and falls back on errors
   });
   assert.equal(fallback, 42);
 });
+
+test('identityFromCapturedHeaders builds a desktop identity with replay headers', () => {
+  const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+    '(KHTML, like Gecko) discord/1.0.9275 Chrome/140.0.0.0 Electron/39.0.0 Safari/537.36';
+  const properties = {
+    os: 'Windows', browser: 'Discord Client', client_build_number: 698700,
+    client_heartbeat_session_id: 'abc',
+  };
+  const identity = session.identityFromCapturedHeaders({
+    'User-Agent': userAgent,
+    'x-super-properties': Buffer.from(JSON.stringify(properties)).toString('base64'),
+    Authorization: 'secret-token',
+    cookie: '__dcfduid=1',
+    'content-length': '12',
+    'sec-ch-ua': '"Chromium";v="140"',
+    'x-unknown-header': 'drop me',
+  });
+  assert.equal(identity.kind, 'desktop');
+  assert.equal(identity.label, 'Discord Desktop (live)');
+  assert.equal(identity.userAgent, userAgent);
+  assert.equal(identity.buildNumber, 698700);
+  assert.deepEqual(identity.properties, properties);
+  assert.equal(identity.replayHeaders['sec-ch-ua'], '"Chromium";v="140"');
+  assert.equal(identity.replayHeaders.authorization, undefined);
+  assert.equal(identity.replayHeaders.cookie, undefined);
+  assert.equal(identity.replayHeaders['content-length'], undefined);
+  assert.equal(identity.replayHeaders['x-unknown-header'], undefined);
+});
+
+test('identityFromCapturedHeaders detects web browsers from the user agent', () => {
+  const chrome = session.identityFromCapturedHeaders({
+    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+      '(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
+  });
+  assert.equal(chrome.kind, 'web');
+  assert.equal(chrome.label, 'Chrome (live)');
+  assert.deepEqual(chrome.properties, {});
+  assert.equal(chrome.buildNumber, 539951);
+
+  const edge = session.identityFromCapturedHeaders({
+    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+      '(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0',
+  });
+  assert.equal(edge.label, 'Edge (live)');
+
+  assert.equal(session.identityFromCapturedHeaders({}), null);
+});
+
+test('headersFor replays captured headers but keeps auth and strips origin when asked', () => {
+  const token = tok();
+  const properties = { browser: 'Discord Client', client_build_number: 698700 };
+  const identity = session.identityFromCapturedHeaders({
+    'user-agent': 'discord/1.0.9275 Electron/39.0.0',
+    'x-super-properties': Buffer.from(JSON.stringify(properties)).toString('base64'),
+    accept: 'application/json',
+    'accept-language': 'id-ID',
+    'x-discord-timezone': 'Asia/Jakarta',
+    origin: 'https://discord.com',
+    referer: 'https://discord.com/channels/@me',
+  });
+
+  const withOrigin = session.headersFor(identity, token, {});
+  assert.equal(withOrigin.Authorization, token);
+  assert.equal(withOrigin.accept, 'application/json');
+  assert.equal(withOrigin['accept-language'], 'id-ID');
+  assert.equal(withOrigin['x-discord-timezone'], 'Asia/Jakarta');
+  assert.equal(withOrigin.origin, 'https://discord.com');
+  assert.equal(withOrigin.referer, 'https://discord.com/channels/@me');
+  const decoded = JSON.parse(Buffer.from(withOrigin['x-super-properties'], 'base64').toString('utf8'));
+  assert.deepEqual(decoded, properties);
+
+  const noOrigin = session.headersFor(identity, token, { withOrigin: false });
+  assert.equal(noOrigin.origin, undefined);
+  assert.equal(noOrigin.referer, undefined);
+
+  const json = session.headersFor(identity, token, { json: true });
+  assert.equal(json['content-type'], 'application/json');
+
+  const android = session.createAndroidIdentity(555555);
+  android.replayHeaders = { 'user-agent': 'should-not-be-used' };
+  const androidHeaders = session.headersFor(android, token, { withOrigin: true });
+  assert.equal(androidHeaders['User-Agent'], 'Discord-Android/316011;RNA');
+  assert.equal(androidHeaders.origin, undefined);
+});
