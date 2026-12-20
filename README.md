@@ -129,7 +129,11 @@ flowchart LR
     B -- yes --> C{Valid with matching client identity?}
     C -- yes --> Z[Use it]
     C -- no --> D[Log fallback, scan local storage]
-    B -- no --> D
+    B -- no --> L{Debuggable Discord client?}
+    L -- yes --> M{Captured session valid?}
+    M -- yes --> Z
+    M -- no --> D
+    L -- no --> D
     D --> E[Candidates: desktop storage first, then browsers]
     E --> F{Validated with that storage's identity?}
     F -- yes --> Z
@@ -144,7 +148,37 @@ in the desktop session is preferred. If you paste a token manually, set
 `TOKEN_CLIENT=desktop` or `TOKEN_CLIENT=web` to match where it came from; leaving it unset
 (`auto`) validates with desktop first, then web.
 
-#### 🟢 Option A — Auto-discovery (recommended)
+#### ⚡ Live capture (default, recommended)
+
+If a Discord client is running with a debugging port open, the script reads the
+**live** session from it instead of a stored copy: it connects to the client over the
+Chrome DevTools Protocol, reloads the Discord page, and takes the token plus the exact
+client headers from the first authenticated request. Because the token comes from the
+running client, Discord's silent token rotation can never leave you with a stale token
+and a forced re-login.
+
+Live capture needs **Node.js 22+** (it uses the built-in `WebSocket`); everything else
+still works on Node 18+.
+
+Start the client with a debugging port first:
+
+```powershell
+# Discord desktop (fully quit Discord first)
+& "$env:LOCALAPPDATA\Discord\app-<version>\Discord.exe" --remote-debugging-port=9223
+
+# Chrome (close Chrome first; uses your normal profile)
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
+```
+
+The script probes `127.0.0.1:9222` and `127.0.0.1:9223` and uses the first
+`discord.com` page it finds. Use `CDP_URL` for a different endpoint (for example
+`CDP_URL=http://127.0.0.1:9223`), `CDP_HOSTS` to probe other ports, or
+`DISABLE_LIVE_CAPTURE=1` to skip live capture.
+
+When you are done, close the client and reopen it normally so the debugging port is
+not left open. Reminder: using a user token is against Discord's Terms of Service.
+
+#### 🟢 Option A — Storage discovery (fallback)
 
 Just stay logged into Discord in the desktop app or a browser. The script reads, without
 modifying:
