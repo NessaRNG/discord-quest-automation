@@ -1,0 +1,278 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { SessionInvalidatedError } = require('../lib/discord');
+
+let networkFetchCalls = 0;
+const realFetch = global.fetch;
+global.fetch = (...args) => {
+  networkFetchCalls += 1;
+  return Promise.reject(new Error(`unexpected real fetch: ${String(args[0])}`));
+};
+const index = require('../index');
+
+const APP_HTML = '<script src="/assets/web.abcdef12.js"></script>';
+const APP_JS = 'buildNumber:"612123"';
+
+const jsonResponse = (data, status = 200) => new Response(JSON.stringify(data), {
+  status,
+  headers: { 'content-type': 'application/json' },
+});
+
+function createFakeFetch(apiHandler) {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const parsed = new URL(String(url));
+    const method = init.method || 'GET';
+    const record = {
+      url: String(url),
+      pathname: parsed.pathname,
+      method,
+      init,
+    };
+    calls.push(record);
+    if (String(url) === 'https://discord.com/app') {
+      return new Response(APP_HTML, { status: 200 });
+    }
+    if (String(url) === 'https://discord.com/assets/web.abcdef12.js') {
+      return new Response(APP_JS, { status: 200 });
+    }
+    if (parsed.pathname === '/api/v9/users/@me') {
+      return jsonResponse({ username: 'tester', id: '123456789' });
+    }
+    return apiHandler({
+      url: String(url),
+      pathname: parsed.pathname,
+      method,
+      init,
+      calls,
+    });
+  };
+  return { fetchImpl, calls };
+}
+
+function makeQuest(id, name, taskName, overrides = {}) {
+  const base = {
+    id,
+    config: {
+      messages: { quest_name: name },
+      application: { id: '999999999999999999', name: 'Demo App' },
+      expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      task_config_v2: {
+        tasks: {
+          [taskName]: {
+            type: taskName,
+            target: 60,
+            applications: [{ id: '888888888888888888' }],
+          },
+        },
+      },
+    },
+    user_status: null,
+  };
+  const merged = { ...base, ...overrides };
+  merged.config = { ...base.config, ...(overrides.config || {}) };
+  return merged;
+}
+
+async function captureLogs(fn) {
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  try {
+    const value = await fn();
+    return { value, logs };
+  } finally {
+    console.log = original;
+  }
+}
+
+test('api rejects before runtime is initialized', async () => {
+  await assert.rejects(
+    index.api('GET', '/quests/@me'),
+    /Runtime not initialized/
+  );
+  assert.equal(networkFetchCalls, 0);
+});
+
+test('require does not run main and exposes legacy exports', () => {
+  const legacy = [
+    'clearLog',
+    'loadEnvFile',
+    'extractTokensFromBuffer',
+    'collectCandidateTokens',
+    'validateToken',
+    'discoverToken',
+    'resolveToken',
+    'describeAccount',
+    'taskOf',
+    'api',
+    'questDeadline',
+    'doVideo',
+    'doHeartbeat',
+    'doAchievement',
+    'run',
+    'initRuntime',
+  ];
+  for (const name of legacy) {
+    assert.equal(typeof index[name], 'function', name);
+  }
+  assert.equal(networkFetchCalls, 0);
+});
+
+test('initRuntime and dry-run list active quests without actions', async () => {
+  const activeWatch = makeQuest('300000000000000001', 'Demo Quest', 'WATCH_VIDEO');
+  const activeConsole = makeQuest('300000000000000002', 'Console Quest', 'PLAY_ON_XBOX');
+  const expired = makeQuest('300000000000000003', 'Expired Quest', 'WATCH_VIDEO');
+  expired.config.expires_at = new Date(Date.now() - 60_000).toISOString();
+  const completed = makeQuest('300000000000000004', 'Completed Quest', 'WATCH_VIDEO', {
+    user_status: { completed_at: new Date().toISOString() },
+  });
+  const questData = {
+    quests: [activeWatch, activeConsole, expired, completed],
+    quest_enrollment_blocked_until: null,
+  };
+  const { fetchImpl, calls } = createFakeFetch(({ pathname }) => {
+    if (pathname === '/api/v9/quests/@me') return jsonResponse(questData);
+    throw new Error(`unexpected request ${pathname}`);
+  });
+
+  const rt = await index.initRuntime({
+    env: { TOKEN: 'env-token' },
+    fetchImpl,
+    log: () => {},
+  });
+  assert.equal(rt.session.source, 'environment');
+
+  const { logs } = await captureLogs(() => index.run({ dryRun: true }));
+  const text = logs.join('\n');
+  assert.ok(text.includes('Found 2 active quest(s) from 4 total.'));
+  assert.ok(text.includes('[DRY RUN] Demo Quest [WATCH_VIDEO]'));
+  const consoleLine = logs.find((line) =>
+    line.includes('[DRY RUN]') && line.includes('PLAY_ON_XBOX'));
+  assert.ok(consoleLine);
+  assert.ok(consoleLine.includes('requires a linked console'));
+  assert.ok(text.includes('Run finished.'));
+  assert.ok(!text.includes('env-token'));
+  assert.ok(calls.every((call) =>
+    !call.pathname.includes('/enroll') &&
+    !call.pathname.includes('/video-progress') &&
+    !call.pathname.includes('/heartbeat')));
+});
+
+test('run executes video quest and skips console quest with no console/heartbeat calls', async () => {
+  const watch = makeQuest('310000000000000001', 'Demo Quest', 'WATCH_VIDEO');
+  const xbox = makeQuest('310000000000000002', 'Console Quest', 'PLAY_ON_XBOX');
+  const questData = {
+    quests: [watch, xbox],
+    quest_enrollment_blocked_until: null,
+  };
+  const { fetchImpl, calls } = createFakeFetch(({ pathname, method }) => {
+    if (pathname === '/api/v9/quests/@me') return jsonResponse(questData);
+    if (method === 'POST' && pathname === `/api/v9/quests/${watch.id}/enroll`) {
+      return jsonResponse({ enrolled_at: new Date().toISOString(), progress: {} });
+    }
+    if (method === 'POST' && pathname === `/api/v9/quests/${watch.id}/video-progress`) {
+      return jsonResponse({ completed_at: new Date().toISOString() });
+    }
+    throw new Error(`unexpected request ${method} ${pathname}`);
+  });
+
+  await index.initRuntime({
+    env: { TOKEN: 'env-token' },
+    fetchImpl,
+    log: () => {},
+  });
+
+  const { logs } = await captureLogs(() => index.run({ concurrency: 1 }));
+  const enrollCalls = calls.filter((call) => call.pathname.endsWith('/enroll'));
+  const progressCalls = calls.filter((call) => call.pathname.endsWith('/video-progress'));
+  assert.equal(enrollCalls.length, 1);
+  assert.equal(enrollCalls[0].pathname, `/api/v9/quests/${watch.id}/enroll`);
+  assert.equal(progressCalls.length, 1);
+  assert.equal(progressCalls[0].pathname, `/api/v9/quests/${watch.id}/video-progress`);
+  assert.ok(calls.every((call) => !call.url.includes('/heartbeat')));
+  assert.ok(calls.every((call) => !call.url.includes('/console/')));
+  assert.ok(calls.every((call) => !call.pathname.includes(xbox.id)));
+  const text = logs.join('\n');
+  assert.ok(text.includes('requires a linked console'));
+  assert.ok(text.includes('Completed: Demo Quest'));
+  assert.ok(text.includes('Run finished.'));
+});
+
+test('run aborts with SessionInvalidatedError on 401 and stops further quests', async () => {
+  const first = makeQuest('320000000000000001', 'Watch One', 'WATCH_VIDEO');
+  const second = makeQuest('320000000000000002', 'Watch Two', 'WATCH_VIDEO');
+  const questData = {
+    quests: [first, second],
+    quest_enrollment_blocked_until: null,
+  };
+  let enrollCount = 0;
+  const { fetchImpl, calls } = createFakeFetch(({ pathname, method }) => {
+    if (pathname === '/api/v9/quests/@me') return jsonResponse(questData);
+    if (method === 'POST' && pathname.endsWith('/enroll')) {
+      enrollCount += 1;
+      return jsonResponse({ message: '401: Unauthorized', code: 0 }, 401);
+    }
+    throw new Error(`unexpected request ${method} ${pathname}`);
+  });
+
+  const rt = await index.initRuntime({
+    env: { TOKEN: 'env-token' },
+    fetchImpl,
+    log: () => {},
+    rediscoverSession: async () => null,
+  });
+  const beforeSession = rt.session;
+  const beforeToken = rt.session.token;
+
+  const { logs } = await captureLogs(() =>
+    assert.rejects(
+      index.run({ concurrency: 1 }),
+      (error) => error instanceof SessionInvalidatedError
+    )
+  );
+
+  assert.equal(enrollCount, 1);
+  assert.equal(calls.filter((call) => call.pathname.endsWith('/enroll')).length, 1);
+  assert.equal(calls.filter((call) => call.pathname.includes('/video-progress')).length, 0);
+  assert.equal(rt.session, beforeSession);
+  assert.equal(rt.session.token, beforeToken);
+  assert.ok(!logs.join('\n').includes('env-token'));
+});
+
+test('legacy wrappers delegate with current runtime', async () => {
+  const watch = makeQuest('330000000000000001', 'Demo Quest', 'WATCH_VIDEO');
+  watch.user_status = { enrolled_at: new Date().toISOString(), progress: {} };
+  const questData = {
+    quests: [watch],
+    quest_enrollment_blocked_until: null,
+  };
+  const { fetchImpl, calls } = createFakeFetch(({ pathname, method }) => {
+    if (pathname === '/api/v9/quests/@me') return jsonResponse(questData);
+    if (method === 'POST' && pathname === `/api/v9/quests/${watch.id}/video-progress`) {
+      return jsonResponse({ completed_at: new Date().toISOString() });
+    }
+    throw new Error(`unexpected request ${method} ${pathname}`);
+  });
+
+  await index.initRuntime({
+    env: { TOKEN: 'env-token' },
+    fetchImpl,
+    log: () => {},
+  });
+
+  const task = index.taskOf(watch);
+  assert.equal(task.name, 'WATCH_VIDEO');
+  assert.equal(task.taskClass, 'video');
+  assert.equal(typeof index.questDeadline(watch), 'number');
+
+  const data = await index.api('GET', '/quests/@me');
+  assert.deepEqual(data, questData);
+
+  await captureLogs(() => index.doVideo(watch, 60, 0));
+  const progressCalls = calls.filter((call) =>
+    call.pathname === `/api/v9/quests/${watch.id}/video-progress`);
+  assert.equal(progressCalls.length, 1);
+});
