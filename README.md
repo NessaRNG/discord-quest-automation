@@ -371,6 +371,20 @@ previous run is still settling, that tick is skipped instead of overlapping it.
 > There is deliberately **no GitHub Actions workflow**. Running user-token automation in
 > Actions violates the GitHub Acceptable Use Policy. Use your own machine instead.
 
+#### Run it in the background (built-in)
+
+Instead of a terminal or a scheduler, the script can detach itself:
+
+```bash
+node index.js --background              # loops every 30 minutes
+node index.js --background --interval 60
+node index.js --stop                    # stop the daemon
+```
+
+It writes `daemon.log` next to `index.js` and keeps a `.daemon.pid` file, so it keeps
+running after you close the terminal. On Windows the console window is hidden. Start
+Discord with the debugging port first if you want live session capture.
+
 Linux cron, every 6 hours:
 
 ```bash
