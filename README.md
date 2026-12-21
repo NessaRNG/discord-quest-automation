@@ -19,7 +19,8 @@
 
 A tiny, dependency-free script that enrolls in and completes Discord quests while you do
 nothing else. Video quests get progress updates, game quests keep a heartbeat, and activity
-achievement quests are completed through the activity's own Discord Says backend.
+achievement quests are completed through the activity's own Discord Says backend. Xbox and
+PlayStation quests are skipped with a clear reason because they require a real linked console.
 
 ---
 
@@ -27,9 +28,10 @@ achievement quests are completed through the activity's own Discord Says backend
 
 | | |
 |---|---|
-| 🪶 **Zero dependencies** | One `index.js`, Node 18+ or bun, nothing to install |
-| 🔑 **No token pasting needed** | Auto-discovers your token from local Discord/browser storage |
-| ⚡ **Parallel quests** | All active quests run at the same time, not one by one |
+| 🪶 **Zero dependencies** | `index.js` + `lib/`, Node 18+ or bun, nothing to install |
+| 🔑 **No token pasting needed** | Auto-discovers your token and validates it with the matching client identity |
+| 🚦 **Rate-limit-aware** | One shared global/per-route gate and bounded quest concurrency (default 2) |
+| 🖥️ **Console quests skipped** | Xbox/PlayStation quests are skipped with a clear reason; no requests sent |
 | 🛡️ **Isolated failures** | One broken quest never stops the rest |
 | 🧹 **No log clutter** | Leftover logs are removed at the start and end of every run |
 | 🧾 **English output** | Clear, timestamped console messages |
@@ -112,7 +114,7 @@ cd discord-quest-automation
 You should see:
 
 ```
-index.js   README.md   package.json   .env.example   .gitignore   LICENSE
+index.js   lib/   test/   README.md   package.json   .env.example   .gitignore   LICENSE
 ```
 
 ---
@@ -124,14 +126,93 @@ The script needs your **own Discord user token** — not a bot token. Resolution
 ```mermaid
 flowchart LR
     A[Start] --> B{TOKEN in env / .env?}
-    B -- valid --> Z[Use it]
-    B -- missing or invalid --> C[Scan local storage]
-    C --> D{Valid candidate?}
-    D -- yes --> Z
-    D -- no --> E[Error: no token found]
+    B -- yes --> C{Valid with matching client identity?}
+    C -- yes --> Z[Use it]
+    C -- no --> D[Log fallback, scan local storage]
+    B -- no --> L{Debuggable Discord client?}
+    L -- yes --> M{Captured session valid?}
+    M -- yes --> Z
+    M -- no --> D
+    L -- no --> D
+    D --> E[Candidates: desktop storage first, then browsers]
+    E --> F{Validated with that storage's identity?}
+    F -- yes --> Z
+    F -- no --> G[Error: no token found]
 ```
 
-#### 🟢 Option A — Auto-discovery (recommended)
+A Discord token is tied to the client that created the session. The script keeps the
+identity coherent: a token found in the Discord desktop app is validated and sent with
+Electron desktop headers, and a token found in Chrome, Edge, Brave, or Firefox is sent with
+that browser's headers. Desktop storage is checked before browsers, so when both are logged
+in the desktop session is preferred. If you paste a token manually, set
+`TOKEN_CLIENT=desktop` or `TOKEN_CLIENT=web` to match where it came from; leaving it unset
+(`auto`) validates with desktop first, then web.
+
+#### ⚡ Live capture (default, recommended)
+
+If a Discord client is running with a debugging port open, the script reads the
+**live** session from it instead of a stored copy: it connects to the client over the
+Chrome DevTools Protocol, reloads the Discord page, and takes the token plus the exact
+client headers from the first authenticated request. Because the token comes from the
+running client, Discord's silent token rotation can never leave you with a stale token
+and a forced re-login.
+
+Live capture needs **Node.js 22+** (it uses the built-in `WebSocket`); everything else
+still works on Node 18+.
+
+Start the client with a debugging port first:
+
+PowerShell:
+
+```powershell
+# Discord desktop (fully quit Discord first)
+& "$env:LOCALAPPDATA\Discord\app-<version>\Discord.exe" --remote-debugging-port=9223
+
+# Chrome (close Chrome first; uses your normal profile)
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
+```
+
+Command Prompt (`cmd`):
+
+```bat
+:: Discord desktop (fully quit Discord first)
+"%LOCALAPPDATA%\Discord\app-<version>\Discord.exe" --remote-debugging-port=9223
+
+:: Chrome (close Chrome first; uses your normal profile)
+"C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
+```
+
+The script probes `127.0.0.1:9222` and `127.0.0.1:9223` and uses the first
+`discord.com` page it finds. Use `CDP_URL` for a different endpoint (for example
+`CDP_URL=http://127.0.0.1:9223`), `CDP_HOSTS` to probe other ports, or
+`DISABLE_LIVE_CAPTURE=1` to skip live capture.
+
+When you are done, close the client and reopen it normally so the debugging port is
+not left open. Reminder: using a user token is against Discord's Terms of Service.
+
+#### 🖥 Using the Discord client
+
+The Discord desktop app stores its token **encrypted** on disk
+(`token "dQw4w9WgXcQ:..."` in its Local Storage), so the script cannot read it by
+scanning files. If you want the desktop client as your source, pick one of these:
+
+1. **Live capture (automatic):** quit Discord, start it with
+   `--remote-debugging-port=9223` as shown above, then run `node index.js`.
+2. **Manual copy (no debugging port):**
+   1. In Discord press `Ctrl+Shift+I` (`Cmd+Option+I` on macOS) → **Network** tab.
+   2. Filter by `api`, then press `Ctrl+R` in Discord to reload it.
+   3. Open any request to `discord.com/api/v9/...` → **Headers** →
+      **Request Headers** and copy the `authorization` value.
+   4. Put it in `.env` as `TOKEN=<value>` with `TOKEN_CLIENT=desktop`.
+3. **Use Chrome instead:** stay logged into Discord in your browser. Storage
+   discovery finds the browser session automatically and `node index.js` works
+   with no flags.
+
+> [!NOTE]
+> Discord rotates tokens silently. A copied token can stop working later, while live
+> capture always reads the current session from the running client.
+
+#### 🟢 Option A — Storage discovery (fallback)
 
 Just stay logged into Discord in the desktop app or a browser. The script reads, without
 modifying:
@@ -140,8 +221,10 @@ modifying:
 - Chrome, Chromium, Edge, Brave profiles
 - Firefox profiles
 
-Every candidate is checked against `GET /users/@me`. The token value is **never printed**.
-If multiple accounts are signed in, the startup line tells you which one was chosen:
+Every candidate is checked against `GET /users/@me` using the client identity of its
+storage, and the selected token is reused with that same identity. The token value is
+**never printed**. If multiple accounts are signed in, the startup line tells you which
+one was chosen:
 
 ```text
 Token source: local storage discovery
@@ -171,20 +254,28 @@ If that is the wrong account, use Option B or C.
 
    ```dotenv
    TOKEN=your_token_here
+   # Optional: match where you copied the token from.
+   # TOKEN_CLIENT=web       # browser DevTools token
+   # TOKEN_CLIENT=desktop   # Discord desktop app token
    ```
 
-`.env` is gitignored — it will never be committed or pushed.
+`.env` is gitignored — it will never be committed or pushed. If `TOKEN_CLIENT` is left
+unset, the script validates the token with desktop headers first, then browser headers.
 
 #### 🔵 Option C — Environment variable
 
 ```bash
-TOKEN="your_token_here" node index.js
+TOKEN="your_token_here" TOKEN_CLIENT="web" node index.js
 ```
+
+`TOKEN_CLIENT` is optional (`desktop` or `web`); set it when the token came from a specific
+client and auto-detection picks the wrong identity.
 
 Windows PowerShell:
 
 ```powershell
 $env:TOKEN="your_token_here"
+$env:TOKEN_CLIENT="web"   # optional: desktop or web
 node index.js
 ```
 
@@ -213,6 +304,7 @@ Discord build: 697750
 Found 4 active quest(s) from 90 total.
 [DRY RUN] Supremacy: World War 3 [WATCH_VIDEO_ON_MOBILE]
 [DRY RUN] STRANGER THAN HEAVEN Prologue Demo Trailer [WATCH_VIDEO]
+[DRY RUN] Rocket League [PLAY_ON_XBOX] — skipped: requires a linked console
 Run finished.
 ```
 
@@ -230,7 +322,11 @@ const DRY_RUN = false;
 node index.js
 ```
 
-All active quests are enrolled and processed **in parallel**:
+Active quests are processed with **bounded concurrency** (default 2 quests at a time).
+Enrollments are serialized with a short spacing (`ENROLL_SPACING_MS`) so they do not burst.
+All HTTP requests go through one shared scheduler: a global rate limit pauses every
+request, per-route buckets back off when exhausted, and temporary server errors retry with
+exponential backoff.
 
 ```text
 Starting Marvel Rivals New Vanguard Dracula [WATCH_VIDEO]
@@ -240,12 +336,27 @@ Starting Audible's Exoplanet [ACHIEVEMENT_IN_ACTIVITY]
 Completed: Audible's Exoplanet
 Completed: Marvel Rivals New Vanguard Dracula
 Completed: ARK: Survival Ascended
+Skipping "Rocket League" [PLAY_ON_XBOX]: requires a linked console and cannot be completed by this script.
 Run finished.
 ```
 
-Video and game quests take real time (usually 5–15 minutes each), but they run at the same
-time instead of sequentially. Each quest is isolated: a failure is logged with its HTTP
-status and response body while the others keep going.
+Video and game quests take real time (usually 5–15 minutes each), and up to
+`MAX_CONCURRENT_QUESTS` run at once. Each quest is isolated: a failure is logged with its
+HTTP status and response body while the others keep going. Xbox and PlayStation quests are
+skipped before any request is sent, with a log line explaining that they require a linked
+console.
+
+If Discord answers `401 Unauthorized`, the script tries **one** rediscovery of the session
+from local storage (using the identity of the storage it finds) and retries the request.
+If that does not recover — the same token was rediscovered, no stored session validates, or
+the retry also returns `401` — the whole run aborts with:
+
+```text
+Session invalidated: log in again in the Discord app or browser, then rerun.
+```
+
+No further requests are sent after that. Log back into Discord in the desktop app or a
+browser, then rerun the script.
 
 ---
 
@@ -267,6 +378,15 @@ All options live at the top of `index.js`:
 | `CLAIM_REWARDS` | `false` | Keep false; enabling it still fails on hCaptcha |
 | `LOOP_MINUTES` | `0` | `0` = run once and exit; N = repeat every N minutes |
 | `MAX_QUEST_MS` | `3600000` | Hard cap of one hour per quest |
+| `MAX_CONCURRENT_QUESTS` | `2` | Maximum quests processed at the same time |
+| `ENROLL_SPACING_MS` | `1000` | Minimum spacing between serialized enrollments |
+
+Environment variables:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `TOKEN` | unset | Optional manual token; otherwise discovered from local storage |
+| `TOKEN_CLIENT` | `auto` | `desktop` or `web` client identity for a manual `TOKEN`; unset/auto tries desktop first, then web |
 
 To keep checking for new quests:
 
@@ -274,8 +394,8 @@ To keep checking for new quests:
 const LOOP_MINUTES = 60;
 ```
 
-Leave it running in a terminal, `tmux`, or `screen`. Avoid values shorter than a normal
-quest run — otherwise runs can overlap.
+Leave it running in a terminal, `tmux`, or `screen`. If a timer tick fires while the
+previous run is still settling, that tick is skipped instead of overlapping it.
 
 ---
 
@@ -284,6 +404,20 @@ quest run — otherwise runs can overlap.
 > [!IMPORTANT]
 > There is deliberately **no GitHub Actions workflow**. Running user-token automation in
 > Actions violates the GitHub Acceptable Use Policy. Use your own machine instead.
+
+#### Run it in the background (built-in)
+
+Instead of a terminal or a scheduler, the script can detach itself:
+
+```bash
+node index.js --background              # loops every 30 minutes
+node index.js --background --interval 60
+node index.js --stop                    # stop the daemon
+```
+
+It writes `daemon.log` next to `index.js` and keeps a `.daemon.pid` file, so it keeps
+running after you close the terminal. On Windows the console window is hidden. Start
+Discord with the debugging port first if you want live session capture.
 
 Linux cron, every 6 hours:
 
@@ -316,9 +450,9 @@ response body are printed so the cause is visible.
 | Task type | Status | How it is handled |
 | --- | --- | --- |
 | `WATCH_VIDEO` | ✅ | Gradual `video-progress` inside Discord's time window |
-| `WATCH_VIDEO_ON_MOBILE` | ✅ | Same, with mobile enrollment location |
+| `WATCH_VIDEO_ON_MOBILE` | ✅ | Mobile enrollment (`location: 12`, Android identity) + the same video progress loop |
 | `PLAY_ON_DESKTOP` | ✅ | Periodic `heartbeat` until target is reached |
-| `PLAY_ON_XBOX` / `PLAY_ON_PLAYSTATION` | ⚠️ | Requires a linked console account; Discord calls `/console/start` and rejects unlinked accounts |
+| `PLAY_ON_XBOX` / `PLAY_ON_PLAYSTATION` | ⏭️ | Skipped — requires a linked console and cannot be completed by this script; no requests sent |
 | `ACHIEVEMENT_IN_ACTIVITY` | ✅ | OAuth + activity proxy `authorize` / `progress` |
 | `PLAY_ACTIVITY` | ⚠️ | Heartbeat with `stream_key` — untested, no live sample |
 | `STREAM_ON_DESKTOP` | ❌ | Not supported; needs a real stream in the desktop app |
@@ -337,13 +471,13 @@ of a run, so repeated runs never accumulate logs. Both `.env` and `*.log` are gi
 | Symptom | Fix |
 | --- | --- |
 | `No valid Discord token found` | Log into Discord on this machine, or set `TOKEN` manually (Step 3B) |
-| `HTTP 401` / `Authentication fails` | Token expired — log in again and copy a fresh one |
+| `HTTP 401` / `Authentication fails` | The script tries one token rediscovery and retry from local storage, then aborts with `Session invalidated: log in again...`. Log in again in the Discord app or browser and rerun. For a manual token, also check `TOKEN_CLIENT` matches where it came from |
 | Wrong account in the startup line | Set `TOKEN` explicitly instead of using discovery |
-| Many `Rate limited ... waiting` lines | Normal under load; backoff is automatic |
-| `HTTP 503 Service unavailable` | Discord-side error; rerun later |
+| Many `Rate limited ... waiting` lines | Normal under load; a global limit pauses all requests and route limits back off automatically |
+| `HTTP 503 Service unavailable` | Discord-side error; retried with backoff, then rerun later |
 | A quest never finishes | Capped at `MAX_QUEST_MS`, then logged as failed; check the printed body |
 | `STREAM_ON_DESKTOP requires a real stream` | Expected — that type is unsupported |
-| `HTTP 403 Missing Permissions` on a console quest | Link your Xbox/PlayStation account in Discord → User Settings → Connections; progress must come from the real console |
+| `requires a linked console` skip message | Expected — Xbox/PlayStation quests need a real linked console, and the script does not attempt them |
 
 ---
 
