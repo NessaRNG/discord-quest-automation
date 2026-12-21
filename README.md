@@ -178,6 +178,28 @@ The script probes `127.0.0.1:9222` and `127.0.0.1:9223` and uses the first
 When you are done, close the client and reopen it normally so the debugging port is
 not left open. Reminder: using a user token is against Discord's Terms of Service.
 
+#### 🖥 Using the Discord client
+
+The Discord desktop app stores its token **encrypted** on disk
+(`token "dQw4w9WgXcQ:..."` in its Local Storage), so the script cannot read it by
+scanning files. If you want the desktop client as your source, pick one of these:
+
+1. **Live capture (automatic):** quit Discord, start it with
+   `--remote-debugging-port=9223` as shown above, then run `node index.js`.
+2. **Manual copy (no debugging port):**
+   1. In Discord press `Ctrl+Shift+I` (`Cmd+Option+I` on macOS) → **Network** tab.
+   2. Filter by `api`, then press `Ctrl+R` in Discord to reload it.
+   3. Open any request to `discord.com/api/v9/...` → **Headers** →
+      **Request Headers** and copy the `authorization` value.
+   4. Put it in `.env` as `TOKEN=<value>` with `TOKEN_CLIENT=desktop`.
+3. **Use Chrome instead:** stay logged into Discord in your browser. Storage
+   discovery finds the browser session automatically and `node index.js` works
+   with no flags.
+
+> [!NOTE]
+> Discord rotates tokens silently. A copied token can stop working later, while live
+> capture always reads the current session from the running client.
+
 #### 🟢 Option A — Storage discovery (fallback)
 
 Just stay logged into Discord in the desktop app or a browser. The script reads, without
