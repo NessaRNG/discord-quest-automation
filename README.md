@@ -162,12 +162,24 @@ still works on Node 18+.
 
 Start the client with a debugging port first:
 
+PowerShell:
+
 ```powershell
 # Discord desktop (fully quit Discord first)
 & "$env:LOCALAPPDATA\Discord\app-<version>\Discord.exe" --remote-debugging-port=9223
 
 # Chrome (close Chrome first; uses your normal profile)
 & "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
+```
+
+Command Prompt (`cmd`):
+
+```bat
+:: Discord desktop (fully quit Discord first)
+"%LOCALAPPDATA%\Discord\app-<version>\Discord.exe" --remote-debugging-port=9223
+
+:: Chrome (close Chrome first; uses your normal profile)
+"C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
 ```
 
 The script probes `127.0.0.1:9222` and `127.0.0.1:9223` and uses the first
