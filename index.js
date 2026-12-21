@@ -16,6 +16,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn: defaultSpawn } = require('node:child_process');
 
 const {
   API,
@@ -64,6 +65,131 @@ function parseHosts(value) {
     .split(',')
     .map((host) => host.trim())
     .filter(Boolean);
+}
+
+const DAEMON_PID_FILE = path.join(__dirname, '.daemon.pid');
+const DAEMON_LOG_FILE = path.join(__dirname, 'daemon.log');
+const DEFAULT_DAEMON_INTERVAL_MINUTES = 30;
+
+function parseArgs(argv = []) {
+  const result = { background: false, stop: false, child: false, intervalMinutes: null };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--background' || arg === '-b') {
+      result.background = true;
+    } else if (arg === '--stop') {
+      result.stop = true;
+    } else if (arg === '--daemon-child') {
+      result.child = true;
+    } else if (arg === '--interval' || arg.startsWith('--interval=')) {
+      const raw = arg === '--interval' ? argv[++i] : arg.slice('--interval='.length);
+      const value = Number(raw);
+      if (raw === undefined || raw === '' || !Number.isFinite(value) || value <= 0) {
+        throw new Error(`Invalid --interval value: ${raw === undefined ? '(missing)' : raw}`);
+      }
+      result.intervalMinutes = value;
+    }
+  }
+  return result;
+}
+
+function readDaemonPid(file = DAEMON_PID_FILE) {
+  try {
+    const value = parseInt(fs.readFileSync(file, 'utf8').trim(), 10);
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeDaemonPid(file, pid) {
+  fs.writeFileSync(file, String(pid));
+}
+
+function removeDaemonPid(file = DAEMON_PID_FILE) {
+  try { fs.rmSync(file, { force: true }); } catch (_) { /* nothing to remove */ }
+}
+
+function isProcessRunning(pid, kill = process.kill) {
+  try {
+    kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+function startDaemon({
+  intervalMinutes = DEFAULT_DAEMON_INTERVAL_MINUTES,
+  pidFile = DAEMON_PID_FILE,
+  logFile = DAEMON_LOG_FILE,
+  spawn = defaultSpawn,
+  execPath = process.execPath,
+  scriptPath = __filename,
+  isRunning = isProcessRunning,
+} = {}) {
+  const existing = readDaemonPid(pidFile);
+  if (existing && isRunning(existing)) {
+    throw new Error(`Daemon already running (pid ${existing}). Use --stop first.`);
+  }
+  if (existing) removeDaemonPid(pidFile);
+
+  const out = fs.openSync(logFile, 'a');
+  let child;
+  try {
+    child = spawn(execPath, [scriptPath, '--daemon-child', '--interval', String(intervalMinutes)], {
+      detached: true,
+      stdio: ['ignore', out, out],
+      windowsHide: true,
+    });
+  } finally {
+    try { fs.closeSync(out); } catch (_) { /* already closed */ }
+  }
+  child.unref();
+  writeDaemonPid(pidFile, child.pid);
+  return { pid: child.pid, logFile };
+}
+
+function stopDaemon({
+  pidFile = DAEMON_PID_FILE,
+  kill = process.kill,
+  isRunning = isProcessRunning,
+} = {}) {
+  const pid = readDaemonPid(pidFile);
+  if (!pid) return { stopped: false, reason: 'not running' };
+  if (!isRunning(pid)) {
+    removeDaemonPid(pidFile);
+    return { stopped: false, reason: 'stale pid removed' };
+  }
+  kill(pid);
+  removeDaemonPid(pidFile);
+  return { stopped: true, pid };
+}
+
+async function daemonLoop({ intervalMs, pass, sleep: sleepFn = sleep, log: logFn = log }) {
+  for (;;) {
+    try {
+      await pass();
+    } catch (error) {
+      logFn(`Daemon pass failed: ${error.message}`);
+    }
+    await sleepFn(intervalMs);
+  }
+}
+
+async function runDaemonChild(intervalMinutes) {
+  loadEnvFile();
+  process.on('unhandledRejection', (reason) =>
+    log('Unhandled rejection:', reason?.message || reason));
+  await daemonLoop({
+    intervalMs: intervalMinutes * 60000,
+    pass: async () => {
+      const rt = await initRuntime({ env: process.env });
+      log(`Token source: ${rt.session.source}`);
+      log(`Logged in as ${await describeAccount(TOKEN, { identity: rt.session.identity })}`);
+      await run();
+    },
+  });
 }
 
 const LOG_FILE = path.join(__dirname, 'run.log');
@@ -311,6 +437,25 @@ async function main() {
   process.on('unhandledRejection', (reason) =>
     log('Unhandled rejection:', reason?.message || reason));
   try {
+    const args = parseArgs(process.argv.slice(2));
+    if (args.stop) {
+      const result = stopDaemon();
+      log(result.stopped
+        ? `Stopped daemon (pid ${result.pid}).`
+        : `Daemon ${result.reason}.`);
+      return;
+    }
+    if (args.background) {
+      const interval = args.intervalMinutes || DEFAULT_DAEMON_INTERVAL_MINUTES;
+      const result = startDaemon({ intervalMinutes: interval });
+      log(`Daemon started (pid ${result.pid}) every ${interval} minute(s). Logs: ${result.logFile}`);
+      log('Stop it with: node index.js --stop');
+      return;
+    }
+    if (args.child) {
+      await runDaemonChild(args.intervalMinutes || DEFAULT_DAEMON_INTERVAL_MINUTES);
+      return;
+    }
     loadEnvFile();
     const rt = await initRuntime({ env: process.env });
     log(`Token source: ${rt.session.source}`);
@@ -370,4 +515,12 @@ module.exports = {
   doAchievement,
   run,
   initRuntime,
+  parseArgs,
+  readDaemonPid,
+  writeDaemonPid,
+  removeDaemonPid,
+  isProcessRunning,
+  startDaemon,
+  stopDaemon,
+  daemonLoop,
 };

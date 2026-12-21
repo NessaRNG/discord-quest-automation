@@ -2,7 +2,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { SessionInvalidatedError } = require('../lib/discord');
+
+const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dqa-daemon-'));
 
 let networkFetchCalls = 0;
 const realFetch = global.fetch;
@@ -413,4 +418,128 @@ test('initRuntime falls back when the captured token fails validation', async ()
   );
   assert.ok(logs.some((line) => line.includes('Live capture')));
   assert.ok(!logs.join('\n').includes('live-token'));
+});
+
+test('parseArgs reads daemon flags and validates the interval', () => {
+  assert.deepEqual(index.parseArgs([]), {
+    background: false, stop: false, child: false, intervalMinutes: null,
+  });
+  assert.deepEqual(index.parseArgs(['--background', '--interval', '15']), {
+    background: true, stop: false, child: false, intervalMinutes: 15,
+  });
+  assert.equal(index.parseArgs(['-b']).background, true);
+  assert.equal(index.parseArgs(['--interval=45']).intervalMinutes, 45);
+  assert.equal(index.parseArgs(['--stop']).stop, true);
+  assert.equal(index.parseArgs(['--daemon-child']).child, true);
+  assert.throws(() => index.parseArgs(['--interval', '0']), /Invalid --interval/);
+  assert.throws(() => index.parseArgs(['--interval', 'abc']), /Invalid --interval/);
+  assert.throws(() => index.parseArgs(['--interval']), /Invalid --interval/);
+});
+
+test('pid file helpers read, write, and clear the daemon pid', () => {
+  const file = path.join(tmpDir(), '.daemon.pid');
+  assert.equal(index.readDaemonPid(file), null);
+  index.writeDaemonPid(file, 4321);
+  assert.equal(index.readDaemonPid(file), 4321);
+  index.writeDaemonPid(file, 5678);
+  assert.equal(index.readDaemonPid(file), 5678);
+  index.removeDaemonPid(file);
+  assert.equal(index.readDaemonPid(file), null);
+  index.removeDaemonPid(file);
+});
+
+test('isProcessRunning reports whether a pid exists', () => {
+  assert.equal(index.isProcessRunning(123, () => true), true);
+  assert.equal(index.isProcessRunning(123, () => {
+    const error = new Error('gone');
+    error.code = 'ESRCH';
+    throw error;
+  }), false);
+  assert.equal(index.isProcessRunning(123, () => {
+    const error = new Error('denied');
+    error.code = 'EPERM';
+    throw error;
+  }), true);
+});
+
+test('startDaemon spawns a detached child, writes the pid, and refuses a second start', () => {
+  const dir = tmpDir();
+  const pidFile = path.join(dir, '.daemon.pid');
+  const logFile = path.join(dir, 'daemon.log');
+  const calls = [];
+  const child = { pid: 999, unref() { calls.push('unref'); } };
+  const spawn = (cmd, args, options) => { calls.push({ cmd, args, options }); return child; };
+
+  const result = index.startDaemon({
+    intervalMinutes: 30, pidFile, logFile, spawn, execPath: 'node.exe', scriptPath: 'index.js',
+  });
+  assert.equal(result.pid, 999);
+  assert.equal(result.logFile, logFile);
+  assert.equal(index.readDaemonPid(pidFile), 999);
+  assert.equal(calls[0].cmd, 'node.exe');
+  assert.deepEqual(calls[0].args, ['index.js', '--daemon-child', '--interval', '30']);
+  assert.equal(calls[0].options.detached, true);
+  assert.equal(calls[0].options.windowsHide, true);
+  assert.ok(calls.includes('unref'));
+
+  assert.throws(() => index.startDaemon({
+    intervalMinutes: 30, pidFile, logFile, spawn, isRunning: () => true,
+  }), /already running/);
+});
+
+test('startDaemon clears a stale pid file', () => {
+  const dir = tmpDir();
+  const pidFile = path.join(dir, '.daemon.pid');
+  const logFile = path.join(dir, 'daemon.log');
+  index.writeDaemonPid(pidFile, 111);
+  const result = index.startDaemon({
+    intervalMinutes: 5, pidFile, logFile, spawn: () => ({ pid: 222, unref() {} }),
+    isRunning: () => false,
+  });
+  assert.equal(result.pid, 222);
+  assert.equal(index.readDaemonPid(pidFile), 222);
+});
+
+test('stopDaemon kills a running daemon and clears a stale or missing pid', () => {
+  const pidFile = path.join(tmpDir(), '.daemon.pid');
+  assert.deepEqual(index.stopDaemon({ pidFile }), { stopped: false, reason: 'not running' });
+
+  index.writeDaemonPid(pidFile, 321);
+  const killed = [];
+  const result = index.stopDaemon({ pidFile, isRunning: () => true, kill: (pid) => killed.push(pid) });
+  assert.deepEqual(result, { stopped: true, pid: 321 });
+  assert.deepEqual(killed, [321]);
+  assert.equal(index.readDaemonPid(pidFile), null);
+
+  index.writeDaemonPid(pidFile, 654);
+  const stale = index.stopDaemon({ pidFile, isRunning: () => false });
+  assert.deepEqual(stale, { stopped: false, reason: 'stale pid removed' });
+  assert.equal(index.readDaemonPid(pidFile), null);
+});
+
+test('daemonLoop keeps going after a failed pass and sleeps between passes', async () => {
+  const events = [];
+  let attempts = 0;
+  await assert.rejects(
+    index.daemonLoop({
+      intervalMs: 1000,
+      pass: async () => {
+        attempts += 1;
+        if (attempts < 3) throw new Error(`boom ${attempts}`);
+        events.push('pass-ok');
+      },
+      sleep: async (ms) => {
+        events.push(`sleep-${ms}`);
+        if (events.filter((entry) => entry.startsWith('sleep')).length >= 3) {
+          throw new Error('stop');
+        }
+      },
+      log: (line) => events.push(`log:${line}`),
+    }),
+    /stop/
+  );
+  assert.equal(attempts, 3);
+  assert.ok(events.some((entry) => entry.startsWith('log:') && entry.includes('boom 1')));
+  assert.ok(events.includes('pass-ok'));
+  assert.ok(events.includes('sleep-1000'));
 });
