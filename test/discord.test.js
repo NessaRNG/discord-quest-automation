@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const {
   createScheduler, DiscordApiError, SessionInvalidatedError, normalizeRoute,
 } = require('../lib/discord');
-const { createDesktopIdentity } = require('../lib/session');
+const { createDesktopIdentity, createWebIdentity } = require('../lib/session');
 
 const identity = createDesktopIdentity({ kind: 'desktop', label: 'Discord' }, 555555);
 const json = (data, status = 200, headers = {}) =>
@@ -65,6 +65,23 @@ test('normalizeRoute replaces snowflakes and strips query', () => {
     normalizeRoute('post', '/quests/123456789012345678/enroll?x=1'),
     'POST /quests/:id/enroll'
   );
+});
+
+test('request ignores a foreign identity override and keeps the session identity', async () => {
+  const sess = sessionFixture('tok');
+  const seen = [];
+  const sched = createScheduler({
+    getSession: sess.getSession,
+    setSession: sess.setSession,
+    fetchImpl: async (url, init) => {
+      seen.push(init.headers['User-Agent']);
+      return json({ ok: true });
+    },
+    log: () => {},
+  });
+  const foreign = createWebIdentity({ kind: 'web', browser: 'Chrome', label: 'Chrome' }, 111111);
+  await sched.request('GET', '/quests/@me', undefined, { identity: foreign });
+  assert.deepEqual(seen, [identity.userAgent]);
 });
 
 test('global 429 pauses all concurrent callers until retry_after', async () => {

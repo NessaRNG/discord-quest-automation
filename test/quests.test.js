@@ -222,13 +222,13 @@ test('enroll desktop sends location 11 with enrollment serialization', async () 
   assert.deepEqual(q.user_status, expected);
 });
 
-test('enroll mobile uses location 12 and android identity', async () => {
+test('enroll mobile uses location 12 and never overrides the session identity', async () => {
   const { ctx, calls } = makeCtx({ respond: () => ({ enrolled_at: new Date(START).toISOString() }) });
   const q = quest();
   await quests.enroll(q, { mobile: true, ctx });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.location, 12);
-  assert.equal(calls[0].options.identity, ctx.androidIdentity);
+  assert.equal(calls[0].options.identity, undefined);
   assert.equal(calls[0].options.serialKey, 'enroll');
 });
 
