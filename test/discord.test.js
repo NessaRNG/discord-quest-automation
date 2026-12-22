@@ -418,6 +418,40 @@ test('401 without rediscover callback invalidates immediately', async () => {
   assert.equal(fetches, 1);
 });
 
+test('401 with code 40001 is a route error, not session invalidation', async () => {
+  const clock = autoClock();
+  let rediscoverCalls = 0;
+  const heartbeatCalls = [];
+  const sched = createScheduler({
+    ...sessionFixture('old'),
+    now: clock.now,
+    sleep: clock.sleep,
+    rediscoverSession: async () => {
+      rediscoverCalls++;
+      return { token: 'new', identity };
+    },
+    fetchImpl: async (url) => {
+      const text = String(url);
+      if (text.endsWith('/heartbeat')) {
+        heartbeatCalls.push(text);
+        return json({ message: 'Unauthorized', code: 40001 }, 401);
+      }
+      return json({ ok: true });
+    },
+  });
+
+  await assert.rejects(
+    sched.request('POST', '/quests/123456789012345678/heartbeat', { application_id: '1', terminal: false }),
+    (err) => err instanceof DiscordApiError && err.status === 401 && !(err instanceof SessionInvalidatedError)
+  );
+  assert.equal(heartbeatCalls.length, 1);
+  assert.equal(rediscoverCalls, 0);
+
+  // The token is still valid: later requests must go through normally.
+  assert.deepEqual(await sched.request('GET', '/quests/@me'), { ok: true });
+  assert.equal(rediscoverCalls, 0);
+});
+
 test('concurrent 401s share one rediscovery', async () => {
   const clock = autoClock();
   const sess = sessionFixture('old');

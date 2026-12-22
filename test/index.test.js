@@ -450,6 +450,32 @@ test('run keeps one client identity, including mobile quest enrollment', async (
   }
 });
 
+test('run skips PLAY_ON_DESKTOP for a web session and completes the rest', async () => {
+  const desktop = makeQuest('360000000000000001', 'Desktop Quest', 'PLAY_ON_DESKTOP');
+  const video = makeQuest('360000000000000002', 'Video Quest', 'WATCH_VIDEO', {
+    user_status: { enrolled_at: new Date(Date.now() - 60_000).toISOString(), progress: {} },
+  });
+  const questData = { quests: [desktop, video], quest_enrollment_blocked_until: null };
+  const { fetchImpl, calls } = createFakeFetch(({ pathname, method }) => {
+    if (pathname === '/api/v9/quests/@me') return jsonResponse(questData);
+    if (method === 'POST' && pathname === `/api/v9/quests/${video.id}/video-progress`) {
+      return jsonResponse({ completed_at: new Date().toISOString() });
+    }
+    if (method === 'POST' && pathname === `/api/v9/quests/${desktop.id}/heartbeat`) {
+      return jsonResponse({ message: 'Unauthorized', code: 40001 }, 401);
+    }
+    throw new Error(`unexpected request ${method} ${pathname}`);
+  });
+
+  await index.initRuntime({ env: { TOKEN: 'env-token' }, fetchImpl, log: () => {} });
+  const { logs } = await captureLogs(() => index.run({ concurrency: 1 }));
+  const text = logs.join('\n');
+  assert.ok(text.includes('Skipping "Desktop Quest" [PLAY_ON_DESKTOP]'));
+  assert.equal(calls.filter((call) => call.pathname.endsWith('/heartbeat')).length, 0);
+  assert.ok(calls.some((call) => call.pathname === `/api/v9/quests/${video.id}/video-progress`));
+  assert.ok(text.includes('Run finished.'));
+});
+
 test('initRuntime uses a pre-resolved session without a validation request', async () => {
   const { fetchImpl, calls } = createFakeFetch(() => jsonResponse({}));
   const preset = {

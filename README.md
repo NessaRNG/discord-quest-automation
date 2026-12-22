@@ -406,6 +406,11 @@ Session invalidated: log in again in the Discord app or browser, then rerun.
 No further requests are sent after that. Log back into Discord in the desktop app or a
 browser, then rerun the script.
 
+The exception is a 401 whose body has code `40001` (`{"message":"Unauthorized","code":40001}`):
+the token is still valid and only that action is not allowed for the session type (for
+example the desktop heartbeat endpoint from a browser session), so only that quest is
+reported as failed (or skipped up front) and the rest of the run continues.
+
 ---
 
 ### Step 6 — Claim your rewards
@@ -499,10 +504,10 @@ response body are printed so the cause is visible.
 | --- | --- | --- |
 | `WATCH_VIDEO` | ✅ | Gradual `video-progress` inside Discord's time window |
 | `WATCH_VIDEO_ON_MOBILE` | ✅ | Mobile enrollment (`location: 12`) with the session identity + the same video progress loop |
-| `PLAY_ON_DESKTOP` | ✅ | Periodic `heartbeat` until target is reached |
+| `PLAY_ON_DESKTOP` | ✅ | Periodic `heartbeat` until target is reached — needs a Discord **desktop-app** session; with a browser token the quest is skipped with a reason and no request is sent |
 | `PLAY_ON_XBOX` / `PLAY_ON_PLAYSTATION` | ⏭️ | Skipped — requires a linked console and cannot be completed by this script; no requests sent |
 | `ACHIEVEMENT_IN_ACTIVITY` | ✅ | OAuth + activity proxy `authorize` / `progress` |
-| `PLAY_ACTIVITY` | ⚠️ | Heartbeat with `stream_key` — untested, no live sample |
+| `PLAY_ACTIVITY` | ⚠️ | Heartbeat with `stream_key` — desktop-session only (skipped for browser tokens); untested, no live sample |
 | `STREAM_ON_DESKTOP` | ❌ | Not supported; needs a real stream in the desktop app |
 
 ---
@@ -519,7 +524,8 @@ of a run, so repeated runs never accumulate logs. Both `.env` and `*.log` are gi
 | Symptom | Fix |
 | --- | --- |
 | `No valid Discord token found` | Log into Discord on this machine, or set `TOKEN` manually (Step 3B) |
-| `HTTP 401` / `Authentication fails` | The script tries one token rediscovery and retry from local storage, then aborts with `Session invalidated: log in again...`. Log in again in the Discord app or browser and rerun. For a manual token, also check `TOKEN_CLIENT` matches where it came from: a request sent with the wrong client type makes Discord revoke the session and log the browser/desktop client out |
+| `HTTP 401` / `Authentication fails` | The script tries one token rediscovery and retry from local storage, then aborts with `Session invalidated: log in again...`. Log in again in the Discord app or browser and rerun. For a manual token, also check `TOKEN_CLIENT` matches where it came from: a request sent with the wrong client type makes Discord revoke the session and log the browser/desktop client out. A 401 with code `40001` is different: the token is still valid, only that action is not allowed for the session type (e.g. heartbeat from a browser session), so only that quest fails |
+| `needs a Discord desktop-app session` skip message | Expected with a browser token — `PLAY_ON_DESKTOP` / `PLAY_ACTIVITY` heartbeats are refused by Discord for browser sessions. To run them, log in to the Discord desktop app and use live capture or a desktop token |
 | Wrong account in the startup line | Set `TOKEN` explicitly instead of using discovery |
 | Many `Rate limited ... waiting` lines | Normal under load; a global limit pauses all requests and route limits back off automatically |
 | `HTTP 503 Service unavailable` | Discord-side error; retried with backoff, then rerun later |
