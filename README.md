@@ -184,9 +184,15 @@ A Discord token is tied to the client that created the session. The script keeps
 identity coherent: a token found in the Discord desktop app is validated and sent with
 Electron desktop headers, and a token found in Chrome, Edge, Brave, or Firefox is sent with
 that browser's headers. Desktop storage is checked before browsers, so when both are logged
-in the desktop session is preferred. If you paste a token manually, set
-`TOKEN_CLIENT=desktop` or `TOKEN_CLIENT=web` to match where it came from; leaving it unset
-(`auto`) validates with desktop first, then web.
+in the desktop session is preferred.
+
+> [!IMPORTANT]
+> Always use a token with the client type that created it. Sending a browser token with
+> desktop or Android properties (or a desktop token with browser properties) makes Discord
+> **revoke the session**, logging the real Discord client out. The script therefore never
+> probes another identity: a manual `TOKEN` defaults to `web`, and desktop tokens must set
+> `TOKEN_CLIENT=desktop`. All quest requests, including `WATCH_VIDEO_ON_MOBILE` enrollment,
+> use the session's own identity.
 
 #### ⚡ Live capture (default, recommended)
 
@@ -300,7 +306,9 @@ If that is the wrong account, use Option B or C.
    ```
 
 `.env` is gitignored — it will never be committed or pushed. If `TOKEN_CLIENT` is left
-unset, the script validates the token with desktop headers first, then browser headers.
+unset, the script uses browser (`web`) headers. Set `TOKEN_CLIENT=desktop` only for a token
+copied from the Discord desktop app; the script never tries both, because a mismatched
+identity makes Discord revoke the session.
 
 #### 🔵 Option C — Environment variable
 
@@ -308,8 +316,8 @@ unset, the script validates the token with desktop headers first, then browser h
 TOKEN="your_token_here" TOKEN_CLIENT="web" node index.js
 ```
 
-`TOKEN_CLIENT` is optional (`desktop` or `web`); set it when the token came from a specific
-client and auto-detection picks the wrong identity.
+`TOKEN_CLIENT` is optional (`desktop` or `web`, default `web`); it must match the client
+the token was copied from. A mismatched identity gets `401` and can revoke the session.
 
 Windows PowerShell:
 
@@ -398,6 +406,11 @@ Session invalidated: log in again in the Discord app or browser, then rerun.
 No further requests are sent after that. Log back into Discord in the desktop app or a
 browser, then rerun the script.
 
+The exception is a 401 whose body has code `40001` (`{"message":"Unauthorized","code":40001}`):
+the token is still valid and only that action is not allowed for the session type (for
+example the desktop heartbeat endpoint from a browser session), so only that quest is
+reported as failed (or skipped up front) and the rest of the run continues.
+
 ---
 
 ### Step 6 — Claim your rewards
@@ -426,7 +439,7 @@ Environment variables:
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `TOKEN` | unset | Optional manual token; otherwise discovered from local storage |
-| `TOKEN_CLIENT` | `auto` | `desktop` or `web` client identity for a manual `TOKEN`; unset/auto tries desktop first, then web |
+| `TOKEN_CLIENT` | `web` | `desktop` or `web` client identity for a manual `TOKEN`; must match the client that created the token. The script never probes the other identity |
 
 To keep checking for new quests:
 
@@ -490,8 +503,8 @@ response body are printed so the cause is visible.
 | Task type | Status | How it is handled |
 | --- | --- | --- |
 | `WATCH_VIDEO` | ✅ | Gradual `video-progress` inside Discord's time window |
-| `WATCH_VIDEO_ON_MOBILE` | ✅ | Mobile enrollment (`location: 12`, Android identity) + the same video progress loop |
-| `PLAY_ON_DESKTOP` | ✅ | Periodic `heartbeat` until target is reached |
+| `WATCH_VIDEO_ON_MOBILE` | ✅ | Mobile enrollment (`location: 12`) with the session identity + the same video progress loop |
+| `PLAY_ON_DESKTOP` | ✅ | Periodic `heartbeat` until target is reached — needs a Discord **desktop-app** session; with a browser token the quest is skipped with a reason and no request is sent |
 | `PLAY_ON_XBOX` / `PLAY_ON_PLAYSTATION` | ⏭️ | Skipped — requires a linked console and cannot be completed by this script; no requests sent |
 | `ACHIEVEMENT_IN_ACTIVITY` | ✅ | OAuth + activity proxy `authorize` / `progress` |
 | `PLAY_ACTIVITY` | ⚠️ | Heartbeat with `stream_key` — untested, no live sample |
@@ -511,7 +524,8 @@ of a run, so repeated runs never accumulate logs. Both `.env` and `*.log` are gi
 | Symptom | Fix |
 | --- | --- |
 | `No valid Discord token found` | Log into Discord on this machine, or set `TOKEN` manually (Step 3B) |
-| `HTTP 401` / `Authentication fails` | The script tries one token rediscovery and retry from local storage, then aborts with `Session invalidated: log in again...`. Log in again in the Discord app or browser and rerun. For a manual token, also check `TOKEN_CLIENT` matches where it came from |
+| `HTTP 401` / `Authentication fails` | The script tries one token rediscovery and retry from local storage, then aborts with `Session invalidated: log in again...`. Log in again in the Discord app or browser and rerun. For a manual token, also check `TOKEN_CLIENT` matches where it came from: a request sent with the wrong client type makes Discord revoke the session and log the browser/desktop client out. A 401 with code `40001` is different: the token is still valid, only that action is not allowed for the session type (e.g. heartbeat from a browser session), so only that quest fails |
+| `needs a Discord desktop-app session` skip message | Expected with a browser token — Discord refuses `PLAY_ON_DESKTOP` heartbeats for browser sessions. To run it, log in to the Discord desktop app and use live capture or a desktop token |
 | Wrong account in the startup line | Set `TOKEN` explicitly instead of using discovery |
 | Many `Rate limited ... waiting` lines | Normal under load; a global limit pauses all requests and route limits back off automatically |
 | `HTTP 503 Service unavailable` | Discord-side error; retried with backoff, then rerun later |

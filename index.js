@@ -29,7 +29,6 @@ const {
   describeAccount,
   findStoredSession,
   refreshBuildNumber,
-  createIdentity,
   captureLiveSession,
 } = require('./lib/session');
 const {
@@ -237,14 +236,15 @@ async function initRuntime({
   captureSession = captureLiveSession,
   webSocketImpl,
   directories,
+  session: presetSession = null,
 } = {}) {
   buildNumber = await refreshBuildNumber({ current: buildNumber, fetchImpl, log: logFn });
 
   const envToken = typeof env.TOKEN === 'string' ? env.TOKEN.trim() : '';
   const liveDisabled = /^(1|true)$/i.test(String(env.DISABLE_LIVE_CAPTURE || ''));
-  let resolved = null;
+  let resolved = presetSession;
 
-  if (!envToken && !liveDisabled) {
+  if (!resolved && !envToken && !liveDisabled) {
     try {
       const captured = await captureSession({
         cdpUrl: env.CDP_URL,
@@ -361,10 +361,6 @@ async function run({
     sleep,
     now,
     random: Math.random,
-    androidIdentity: createIdentity(
-      { kind: 'android', label: 'Discord Android' },
-      buildNumber
-    ),
     maxQuestMs: MAX_QUEST_MS,
     enrollSpacingMs: ENROLL_SPACING_MS,
     getSession: () => session,
@@ -399,10 +395,6 @@ function makeQuestContext() {
     sleep,
     now: Date.now,
     random: Math.random,
-    androidIdentity: createIdentity(
-      { kind: 'android', label: 'Discord Android' },
-      buildNumber
-    ),
     maxQuestMs: MAX_QUEST_MS,
     enrollSpacingMs: ENROLL_SPACING_MS,
     getSession: () => session,

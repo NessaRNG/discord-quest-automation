@@ -147,12 +147,11 @@ test('resolveToken trims env token and honors clientIdentity', async () => {
   assert.equal(count, 1);
 });
 
-test('resolveToken with env token auto tries desktop then web', async () => {
+test('resolveToken with env token auto uses the web identity without probing desktop', async () => {
   const uas = [];
   const fetchImpl = async (url, init) => {
-    const ua = init.headers['User-Agent'];
-    uas.push(ua);
-    return new Response('{}', { status: ua.includes('Electron') ? 401 : 200 });
+    uas.push(init.headers['User-Agent']);
+    return new Response('{}', { status: 200 });
   };
   const res = await session.resolveToken({
     env: { TOKEN: tok() },
@@ -162,9 +161,31 @@ test('resolveToken with env token auto tries desktop then web', async () => {
     sleep: async () => {},
   });
   assert.equal(res.identity.kind, 'web');
-  assert.equal(uas.length, 2);
-  assert.match(uas[0], /Electron/);
-  assert.doesNotMatch(uas[1], /Electron/);
+  assert.equal(res.source, 'environment');
+  assert.equal(uas.length, 1);
+  assert.doesNotMatch(uas[0], /Electron/);
+});
+
+test('resolveToken hints TOKEN_CLIENT when the env token fails validation', async () => {
+  const token = tok('H');
+  const logs = [];
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/users/@me')) return new Response('{}', { status: 401 });
+    throw new Error(`unexpected request ${url}`);
+  };
+  await assert.rejects(
+    () => session.resolveToken({
+      env: { TOKEN: token },
+      directories: [],
+      buildNumber: 555555,
+      fetchImpl,
+      log: (line) => logs.push(String(line)),
+      sleep: async () => {},
+    }),
+    /No valid Discord token found/
+  );
+  assert.ok(logs.some((line) => line.includes('TOKEN_CLIENT=desktop')));
+  assert.ok(!logs.join('\n').includes(token));
 });
 
 test('resolveToken falls back to storage and prefers desktop origin', async () => {

@@ -98,18 +98,32 @@ async function main() {
   async function paste(token) {
     const value = String(token || '').trim();
     if (!value) throw new Error('Empty token');
-    const origin = { kind: 'desktop', label: 'Discord Desktop (pasted)' };
+    /*
+     * A pasted token must be used with the client type that created it.
+     * Default to web (browser DevTools copy); TOKEN_CLIENT=desktop opts in to
+     * a token copied from the desktop app. Never try both: a mismatched
+     * identity makes Discord revoke the session.
+     */
+    const kind = process.env.TOKEN_CLIENT === 'desktop' ? 'desktop' : 'web';
+    const origin = kind === 'desktop'
+      ? { kind: 'desktop', label: 'Discord Desktop (pasted)' }
+      : { kind: 'web', browser: 'Chrome', label: 'Browser (pasted)' };
     const identity = createIdentity(origin, buildNumber);
     const valid = await validateToken(value, { identity, fetchImpl: fetch });
-    if (!valid) throw new Error('Pasted token failed validation');
+    if (!valid) {
+      throw new Error(
+        'Pasted token failed validation (set TOKEN_CLIENT=desktop for a token copied from the desktop app)'
+      );
+    }
     return { token: value, source: 'paste', origin, identity };
   }
 
   async function startRun(session, dryRun) {
     await initRuntime({
-      env: { ...process.env, TOKEN: session.token },
+      env: { ...process.env },
       fetchImpl: fetch,
       log: tuiLog,
+      session,
     });
     await run({ dryRun, log: tuiLog });
   }

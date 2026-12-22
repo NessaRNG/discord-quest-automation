@@ -200,6 +200,87 @@ test('unsupported task types and stream are skipped without requests', async () 
   assert.match(unknownCtx.logs.join('\n'), /not supported/i);
 });
 
+test('PLAY_ON_DESKTOP is skipped for a web session without any request', async () => {
+  const built = makeCtx({
+    ctx: {
+      getSession: () => ({
+        token: 'tok',
+        identity: { kind: 'web', label: 'Google Chrome (Default)', userAgent: 'Chrome UA', properties: {} },
+      }),
+    },
+  });
+  const q = quest({
+    config: {
+      messages: { quest_name: 'Quest PLAY_ON_DESKTOP' },
+      task_config_v2: {
+        tasks: {
+          PLAY_ON_DESKTOP: { type: 'PLAY_ON_DESKTOP', target: 60, applications: [{ id: 'app-123' }] },
+        },
+      },
+    },
+  });
+  const result = await quests.processQuest(q, built.ctx);
+  assert.equal(result.outcome, 'skipped');
+  assert.equal(built.calls.length, 0);
+  const text = built.logs.join('\n');
+  assert.ok(text.includes('PLAY_ON_DESKTOP'));
+  assert.match(text, /desktop session|desktop app/i);
+
+  const activityBuilt = makeCtx({
+    startTime: START,
+    ctx: {
+      getSession: () => ({
+        token: 'tok',
+        identity: { kind: 'web', label: 'Google Chrome (Default)', userAgent: 'Chrome UA', properties: {} },
+      }),
+    },
+    respond: (method, route) => {
+      if (route.endsWith('/enroll')) {
+        return { enrolled_at: new Date(START).toISOString(), progress: {} };
+      }
+      if (route.endsWith('/heartbeat')) return { completed_at: 'done' };
+      throw new Error(`unexpected ${method} ${route}`);
+    },
+  });
+  const activityQuest = quest({
+    config: {
+      messages: { quest_name: 'Activity Quest' },
+      task_config_v2: {
+        tasks: {
+          PLAY_ACTIVITY: { type: 'PLAY_ACTIVITY', target: 60, applications: [{ id: 'app-123' }] },
+        },
+      },
+    },
+  });
+  const activityResult = await quests.processQuest(activityQuest, activityBuilt.ctx);
+  assert.equal(activityResult.outcome, 'completed');
+  assert.ok(activityBuilt.calls.some((call) => call.route.endsWith('/heartbeat')));
+
+  const desktopBuilt = makeCtx({
+    startTime: START,
+    respond: (method, route) => {
+      if (route.endsWith('/enroll')) {
+        return { enrolled_at: new Date(START).toISOString(), progress: {} };
+      }
+      if (route.endsWith('/heartbeat')) return { completed_at: 'done' };
+      throw new Error(`unexpected ${method} ${route}`);
+    },
+  });
+  const desktopQuest = quest({
+    config: {
+      messages: { quest_name: 'Desktop Quest' },
+      task_config_v2: {
+        tasks: {
+          PLAY_ON_DESKTOP: { type: 'PLAY_ON_DESKTOP', target: 60, applications: [{ id: 'app-123' }] },
+        },
+      },
+    },
+  });
+  const desktopResult = await quests.processQuest(desktopQuest, desktopBuilt.ctx);
+  assert.equal(desktopResult.outcome, 'completed');
+  assert.ok(desktopBuilt.calls.some((call) => call.route.endsWith('/heartbeat')));
+});
+
 test('enroll desktop sends location 11 with enrollment serialization', async () => {
   const expected = { enrolled_at: new Date(START).toISOString(), progress: {} };
   const { ctx, calls } = makeCtx({ respond: () => expected });
@@ -222,13 +303,13 @@ test('enroll desktop sends location 11 with enrollment serialization', async () 
   assert.deepEqual(q.user_status, expected);
 });
 
-test('enroll mobile uses location 12 and android identity', async () => {
+test('enroll mobile uses location 12 and never overrides the session identity', async () => {
   const { ctx, calls } = makeCtx({ respond: () => ({ enrolled_at: new Date(START).toISOString() }) });
   const q = quest();
   await quests.enroll(q, { mobile: true, ctx });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.location, 12);
-  assert.equal(calls[0].options.identity, ctx.androidIdentity);
+  assert.equal(calls[0].options.identity, undefined);
   assert.equal(calls[0].options.serialKey, 'enroll');
 });
 
