@@ -330,17 +330,18 @@ async function run({
   claimRewards = CLAIM_REWARDS,
   concurrency = MAX_CONCURRENT_QUESTS,
   now = Date.now,
+  log: emit = log,
 } = {}) {
   if (!runtime) throw new Error('Runtime not initialized');
   runtime.scheduler.resetRunState?.();
 
   const data = await api('GET', '/quests/@me');
   if (data?.quest_enrollment_blocked_until) {
-    log('Quest enrollment blocked until', data.quest_enrollment_blocked_until);
+    emit('Quest enrollment blocked until', data.quest_enrollment_blocked_until);
   }
   const allQuests = data?.quests || [];
   const active = selectActiveQuests(allQuests, now());
-  log(`Found ${active.length} active quest(s) from ${allQuests.length} total.`);
+  emit(`Found ${active.length} active quest(s) from ${allQuests.length} total.`);
 
   if (dryRun) {
     for (const quest of active) {
@@ -348,15 +349,15 @@ async function run({
       const suffix = CONSOLE_TASKS.has(task.name) || task.taskClass === 'console'
         ? ' — skipped: requires a linked console'
         : '';
-      log(`[DRY RUN] ${questName(quest)} [${task.name || 'unknown'}]${suffix}`);
+      emit(`[DRY RUN] ${questName(quest)} [${task.name || 'unknown'}]${suffix}`);
     }
-    log('Run finished.');
+    emit('Run finished.');
     return;
   }
 
   const ctx = {
     request: api,
-    log,
+    log: emit,
     sleep,
     now,
     random: Math.random,
@@ -379,14 +380,14 @@ async function run({
     for (const quest of claimable) {
       try {
         await claim(quest);
-        log(`Claimed: ${questName(quest)}`);
+        emit(`Claimed: ${questName(quest)}`);
       } catch (error) {
-        log(`Claim failed for ${questName(quest)}: ${error.message}`);
+        emit(`Claim failed for ${questName(quest)}: ${error.message}`);
       }
     }
   }
 
-  log('Run finished.');
+  emit('Run finished.');
 }
 
 /* ------------------------- legacy wrappers ------------------------- */

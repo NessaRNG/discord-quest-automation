@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node index.js",
+    "tui": "node tui.js",
     "test": "node --test"
   }
 }

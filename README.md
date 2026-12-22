@@ -49,6 +49,46 @@ node index.js
 Make sure you are logged into Discord on this machine — the script will find the token by
 itself and print which account it picked.
 
+Prefer a guided flow? Use the interactive TUI (see below).
+
+---
+
+## 🖥 Interactive TUI
+
+The TUI separates the work into two steps: **first gather a token, then run quests**.
+It will not let you run quests until a token has been gathered and validated.
+
+```bash
+npm run tui
+# or: node tui.js
+```
+
+```text
+========================================
+  DISCORD QUEST AUTOMATION
+========================================
+
+TOKEN: not ready
+
+MAIN MENU
+
+  1) STEP 1 — Gather token
+  2) STEP 2 — Run quests
+  q) Quit
+```
+
+**Step 1 — Gather token** offers three sources:
+
+1. Capture from a running Discord client via CDP
+2. Discover a saved token in local browser/client storage
+3. Paste a token manually
+
+The token is validated with `GET /users/@me`, and the menu then shows the account
+(`TOKEN: ready — username (...2272)`) without ever printing the token value.
+
+**Step 2 — Run quests** offers a dry run and a real run. Console quests are skipped
+with a note when they require a linked Xbox/PlayStation account.
+
 ---
 
 ## How To Use
